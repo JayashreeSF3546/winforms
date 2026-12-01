@@ -129,6 +129,41 @@ public class WinFormsDesktopServicesTests
     }
 
     [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 0)]
+    [InlineData(false, 1000)]
+    [InlineData(true, 1000)]
+    public void Splash_ElapsedMinimum_RaisesShownBeforeDisposalAndMainVisibility(bool componentManager, int minimumMilliseconds)
+    {
+        using AppContextSwitchScope scope = new("Switch.System.Windows.Forms.EnableMsoComponentManager", componentManager);
+        RunOnSta(token =>
+        {
+            ControlledClock clock = new();
+            TimeSpan minimum = TimeSpan.FromMilliseconds(minimumMilliseconds);
+            TrackingSplash splash = new();
+            QuietForm main = new();
+            List<string> events = [];
+            splash.Shown += (_, _) => events.Add("Splash shown");
+            splash.Disposed += (_, _) => events.Add("Splash disposed");
+            main.Load += (_, _) => events.Add("Main load");
+            main.Shown += (_, _) => main.Close();
+            using WinFormsApplication app = WinFormsApplication.CreateBuilder().UseStartupForm(main)
+                .ConfigureApplicationFeatures(features =>
+                {
+                    features.SplashScreenFactory = () => splash;
+                    features.MinimumSplashDisplayTime = minimum;
+                    features.SplashTimeProvider = clock;
+                }).Build();
+            app.Lifetime.ApplicationStarted += (_, _) => clock.Advance(minimum);
+
+            app.Run(token);
+
+            events.Should().Equal("Splash shown", "Splash disposed", "Main load");
+            clock.TimerCreated.Should().BeFalse();
+        });
+    }
+
+    [Theory]
     [InlineData("")]
     [InlineData("/nosplash")]
     [InlineData("-nosplash")]
