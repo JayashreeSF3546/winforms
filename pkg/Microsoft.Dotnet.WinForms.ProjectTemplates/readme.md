@@ -63,10 +63,18 @@ The C#/VB parity, package prerequisites, Hybrid lifetime gates, and sample bound
 [template and sample matrix](../../docs/design/winforms-application-builder-templates.md).
 Hybrid templates and adoption samples are not included in this child.
 
-The [gated C# Hybrid scaffold](./scaffolds/WinFormsApplicationBuilder-Hybrid-CSharp) stages source
-for dotnet/winforms#14967 outside the packed content. Its metadata is intentionally not discoverable,
-and runtime activation is disabled until the public lifecycle contracts are approved and integrated.
-It is not a runnable Hybrid template or a WebView support claim.
+### Blazor Hybrid availability
+
+The [C# Blazor Hybrid scaffold](./scaffolds/WinFormsApplicationBuilder-Hybrid-CSharp) uses a
+single C# project. The [VB Blazor Hybrid scaffold](./scaffolds/WinFormsApplicationBuilder-Hybrid-VisualBasic)
+uses a Visual Basic WinForms host and a separate C# Razor class library. The basic
+`winforms-builder` template for either language generates a WinForms app without Blazor.
+
+Both Hybrid scaffolds are source-only for dotnet/winforms#14967. Neither is packed or
+discoverable via `dotnet new` or Visual Studio, and runtime activation remains disabled
+pending approval and integration of the public lifecycle contracts.
+
+### Validate the template package
 
 Build the package with the repository's `build.cmd -projects` packaging workflow, then use PowerShell 7
 to run the

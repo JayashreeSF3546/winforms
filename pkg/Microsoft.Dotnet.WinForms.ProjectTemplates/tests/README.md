@@ -309,13 +309,14 @@ part of these templates.
 
 ## Gated Hybrid scaffold
 
-The source-only C# scaffold is outside the package's `content` glob and has pending, non-discoverable
-metadata. Its application and runtime-Form factories reject activation before creating a host or
-WebView. The checks below deliberately do not start a browser or exercise asynchronous WebView
-cleanup. The native Form check is not a Visual Studio Designer acceptance test.
+Both source-only scaffolds are outside the package's `content` glob. The C# scaffold has pending,
+non-discoverable metadata; the mixed-language VB scaffold has no template metadata. In both,
+the application and runtime Form factories reject activation before creating a host or WebView.
+The checks below deliberately do not start a browser or exercise asynchronous WebView cleanup.
+The native Form check is not a Visual Studio Designer acceptance test.
 
 The actual package build and creation checks passed, including absence of scaffold files from the
-archive, unchanged discovery after scanning the source scaffold, four C#/VB basic creations,
+archive, unchanged discovery after scanning both source scaffolds, four C#/VB basic creations,
 unsupported-framework rejection, and byte-for-byte classic-payload preservation:
 
 ```powershell
@@ -375,6 +376,14 @@ The smoke executable passed under a process-specific watchdog: both activation f
 execution, and parameterless Form construction creates native controls without a WebView.
 Its entry point is linked only by the external `HybridScaffoldSmoke` test switch, never by the
 scaffold project. The ordinary WinExe remains disabled and displays an explanatory error if run.
+
+For the mixed-language VB scaffold, repeat the same commands from a fresh `$work`, setting
+`$scaffold` to `pkg\Microsoft.Dotnet.WinForms.ProjectTemplates\scaffolds\WinFormsApplicationBuilder-Hybrid-VisualBasic`
+and using `Company.WinFormsHybridVbApp1.vbproj` and `Company.WinFormsHybridVbApp1.exe`.
+Copy the entire scaffold directory so the `Razor` project reference resolves. In addition to
+the activation gates and native Form layout, the smoke executable checks that the Razor
+component comes from the separate class library and the host page is copied to the output.
+The package and discovery checks above cover both scaffolds.
 
 Logs are retained as `HybridScaffoldPackage-build.log` and `HybridScaffoldPackage.binlog` under `$artifacts` and
 `Package-tests.log`, `Scaffold-build.log`, `Scaffold-smoke-build.log`, and `Scaffold-smoke.log`
