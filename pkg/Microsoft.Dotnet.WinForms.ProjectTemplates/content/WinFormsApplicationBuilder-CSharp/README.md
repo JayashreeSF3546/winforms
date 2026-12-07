@@ -3,15 +3,15 @@
 ## Prototype prerequisites
 
 This is an Application Builder prototype, not a template supported by an unmodified public SDK.
-It targets `net12.0-windows` and pins `Microsoft.Extensions.WinForms.Hosting` to `12.0.0-dev`
+It targets `net11.0-windows` and pins `Microsoft.Extensions.WinForms.Hosting` to `11.0.0-dev`
 and Microsoft.Extensions dependencies to `10.0.10`. The hosting package alone does not provide
 the in-development builder APIs in the WindowsDesktop reference pack/runtime.
 
 Obtain matching approved framework/reference/runtime packs and the hosting package before restore,
 build, run, or publish. Do not copy repository DLLs or development-only framework overrides into
 this application to make it appear generally supported. A successful project-creation message is
-not proof that prerequisites were restored. Older target frameworks are not supported by this
-prototype. Shipping package/API/SDK approval is still required.
+not proof that prerequisites were restored. Other target frameworks are not supported by this temporary prototype. Shipping
+package/API/SDK approval is still required.
 
 ## Startup and ownership
 

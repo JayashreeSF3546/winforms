@@ -1,0 +1,3 @@
+<Project>
+  <Import Project="D:\winforms source\winforms\pkg\Microsoft.Dotnet.WinForms.ProjectTemplates\tests\PrototypeConsumer.targets" />
+</Project>

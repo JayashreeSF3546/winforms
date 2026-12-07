@@ -1,0 +1,12 @@
+<Project>
+  <Import Project="D:\winforms source\winforms\pkg\Microsoft.Dotnet.WinForms.ProjectTemplates\tests\PrototypeConsumer.props" />
+
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+    <PrototypeCoreVersion>11.0.0</PrototypeCoreVersion>
+    <PrototypeWinFormsDirectory>D:\winforms source\winforms\artifacts\bin\System.Windows.Forms\Debug\net11.0</PrototypeWinFormsDirectory>
+    <RestorePackagesPath>D:\winforms source\winforms\.nuget</RestorePackagesPath>
+    <RestoreAdditionalProjectSources>D:\winforms source\winforms\artifacts\packages\Debug\Shipping</RestoreAdditionalProjectSources>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+  </PropertyGroup>
+</Project>
