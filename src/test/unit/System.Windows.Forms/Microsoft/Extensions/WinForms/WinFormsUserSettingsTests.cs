@@ -16,6 +16,17 @@ namespace System.Windows.Forms.Tests;
 [Collection("Sequential")]
 public class WinFormsUserSettingsTests
 {
+    [Fact]
+    public void BuilderRegistration_Defaults_AreAccepted()
+    {
+        IServiceCollection services = new ServiceCollection();
+
+        services.AddWinFormsUserSettingsService().Should().BeSameAs(services);
+        services.Should().ContainSingle(descriptor =>
+            descriptor.ServiceType.IsGenericType
+            && descriptor.ServiceType.GetGenericTypeDefinition() == typeof(IUserSettingsService<>));
+    }
+
     [WinFormsFact]
     public async Task BuilderRegistration_UsesExistingTypedSettingsWithoutEagerStorageOrDefaults()
     {

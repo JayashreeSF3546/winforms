@@ -24,10 +24,8 @@ public class WinFormsExceptionLoggingTests
         Action<WinFormsLoggingFailure> fallback = _ => { };
         Assert.Throws<ArgumentNullException>("services", () =>
             WinFormsServiceCollectionExtensions.AddWinFormsExceptionService(null!, handler, fallback));
-        Assert.Throws<ArgumentNullException>("handleThreadException", () =>
-            services.AddWinFormsExceptionService(null!, fallback));
-        Assert.Throws<ArgumentNullException>("reportLoggingFailure", () =>
-            services.AddWinFormsExceptionService(handler, null!));
+        IServiceCollection defaultServices = new ServiceCollection();
+        defaultServices.AddWinFormsExceptionService().Should().BeSameAs(defaultServices);
         InvalidOperationException expected = new("Configuration failed.");
         Assert.Throws<InvalidOperationException>(() =>
             services.AddWinFormsExceptionService(handler, fallback, _ => throw expected)).Should().BeSameAs(expected);

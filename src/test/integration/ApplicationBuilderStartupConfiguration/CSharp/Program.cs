@@ -21,14 +21,8 @@ internal static class Program
     {
         WinFormsApplicationBuilder builder = WinFormsApplication.CreateBuilder().UseHost(new HostBuilder());
 
-        builder.Services.AddWinFormsUserSettingsService(
-            "ApplicationBuilderStartupConfiguration",
-            schemaVersion: 1,
-            StartupPreferencesJsonContext.Default.StartupPreferences,
-            static () => new StartupPreferences());
-        builder.Services.AddWinFormsExceptionService(
-            HandleThreadException,
-            static failure => Console.Error.WriteLine($"LOGGING FAILURE {failure.Source}: {failure.Exception.GetType().Name}"));
+        builder.Services.AddWinFormsUserSettingsService();
+        builder.Services.AddWinFormsExceptionService();
         builder.Logging.UseWinFormsLogging();
 
         builder.UseStartupForm<MainForm>()
@@ -44,11 +38,5 @@ internal static class Program
 
         using WinFormsApplication app = builder.Build();
         app.Run();
-    }
-
-    private static void HandleThreadException(object? sender, ThreadExceptionEventArgs e)
-    {
-        Console.Error.WriteLine($"----------------------UI FAILURE {e.Exception.GetType().Name}");
-        Application.ExitThread();
     }
 }

@@ -1,6 +1,8 @@
 ﻿// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -65,11 +67,24 @@ public static class WinFormsServiceCollectionExtensions
         => services.AddJsonUserSettings(applicationId, schemaVersion, typeInfo, createDefaults, configure);
 
     /// <summary>
+    ///  Registers a JSON object user settings service using default identity, schema, and settings values.
+    /// </summary>
+    /// <param name="services">The application's service collection.</param>
+    /// <returns>The supplied service collection.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="services"/> is null.</exception>
+    public static IServiceCollection AddWinFormsUserSettingsService(this IServiceCollection services)
+        => services.AddJsonUserSettings(
+            applicationId: "WinFormsApplication",
+            schemaVersion: 1,
+            typeInfo: DefaultWinFormsSettingsJsonContext.Default.DictionaryStringJsonElement,
+            createDefaults: static () => new Dictionary<string, JsonElement>());
+
+    /// <summary>
     ///  Registers exception logging with an explicit UI exception policy and diagnostic fallback.
     /// </summary>
     /// <param name="services">The application's service collection.</param>
-    /// <param name="handleThreadException">The application's UI exception policy.</param>
-    /// <param name="reportLoggingFailure">A non-throwing fallback that must not reuse the failing logger.</param>
+    /// <param name="handleThreadException">The application's UI exception policy, or <see langword="null"/> to use the default policy.</param>
+    /// <param name="reportLoggingFailure">A non-throwing fallback that must not reuse the failing logger, or <see langword="null"/> to use the default fallback.</param>
     /// <param name="configure">Optional exception notification and disclosure settings, copied during registration.</param>
     /// <returns>The supplied service collection.</returns>
     /// <remarks>
@@ -83,13 +98,13 @@ public static class WinFormsServiceCollectionExtensions
     /// <exception cref="ArgumentNullException">A required argument is null.</exception>
     public static IServiceCollection AddWinFormsExceptionService(
         this IServiceCollection services,
-        ThreadExceptionEventHandler handleThreadException,
-        Action<WinFormsLoggingFailure> reportLoggingFailure,
+        ThreadExceptionEventHandler? handleThreadException = null,
+        Action<WinFormsLoggingFailure>? reportLoggingFailure = null,
         Action<WinFormsExceptionLoggingOptions>? configure = null)
     {
         ArgumentNullException.ThrowIfNull(services);
-        ArgumentNullException.ThrowIfNull(handleThreadException);
-        ArgumentNullException.ThrowIfNull(reportLoggingFailure);
+        handleThreadException ??= DefaultHandleThreadException;
+        reportLoggingFailure ??= DefaultReportLoggingFailure;
         WinFormsExceptionLoggingOptions options = new();
         configure?.Invoke(options);
         bool logAppDomainExceptions = options.LogAppDomainExceptions;
@@ -112,4 +127,21 @@ public static class WinFormsServiceCollectionExtensions
 
         return services;
     }
+
+    private static void DefaultHandleThreadException(object? sender, ThreadExceptionEventArgs e)
+    {
+        Console.Error.WriteLine($"UI FAILURE {e.Exception.GetType().Name}");
+        System.Windows.Forms.Application.ExitThread();
+    }
+
+    private static void DefaultReportLoggingFailure(WinFormsLoggingFailure failure)
+        => Console.Error.WriteLine($"LOGGING FAILURE {failure.Source}: {failure.Exception.GetType().Name}");
+}
+
+/// <summary>
+///  Provides source-generated JSON metadata for the default WinForms settings model.
+/// </summary>
+[JsonSerializable(typeof(Dictionary<string, JsonElement>))]
+internal sealed partial class DefaultWinFormsSettingsJsonContext : JsonSerializerContext
+{
 }

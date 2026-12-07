@@ -35,11 +35,13 @@ codes are application choices, not additional template behavior.
 
 ## User settings
 
-`StartupPreferences.UseCompactLayout` defaults to `true`, matching the reference sample.
-`StartupPreferencesJsonContext` supplies source-generated JSON metadata.
-Registration creates no directory or file and does not load, apply, or save preferences.
-Resolve `IUserSettingsService<StartupPreferences>` in the composition root and pass it to the UI
-when implementing explicit asynchronous user commands. Keep the settings service host-owned.
+The parameterless registration uses the stable application identity `WinFormsApplication`, schema
+version `1`, and an empty dictionary-backed JSON settings object. Registration creates no directory
+or file and does not load, apply, or save preferences. Resolve
+`IUserSettingsService<Dictionary<string, JsonElement>>` in the composition root when implementing
+explicit asynchronous user commands. Applications needing strongly typed settings can use the
+generic overload with their own model, JSON metadata, identity, schema, and defaults. Keep the
+settings service host-owned.
 
 Store data is under `%LOCALAPPDATA%\WinForms\<SettingsApplicationId>`, unless deliberately configured
 otherwise. Keep the generated `SettingsApplicationId` literal stable across project renames,
