@@ -62,6 +62,64 @@ public class Form_ControlCollection
     }
 
     [WinFormsFact]
+    public void ControlCollection_Add_InvalidTabPageParent_RestoresPageAfterSiblingRemoved()
+    {
+        using Form form = new();
+        using TabControl tabControl = new();
+        using TabPage firstPage = new();
+        using TabPage secondPage = new();
+        using TabPage movedPage = new();
+        tabControl.TabPages.AddRange([firstPage, secondPage, movedPage]);
+        tabControl.ControlRemoved += (_, e) =>
+        {
+            if (e.Control == movedPage)
+            {
+                tabControl.TabPages.Remove(firstPage);
+            }
+        };
+
+        Assert.Throws<ArgumentException>(() => form.Controls.Add(movedPage));
+
+        Assert.Empty(form.Controls);
+        Assert.Null(firstPage.Parent);
+        Assert.Same(tabControl, movedPage.Parent);
+        Assert.Equal<TabPage>([secondPage, movedPage], tabControl.TabPages.Cast<TabPage>());
+        Assert.Equal<Control>([secondPage, movedPage], tabControl.Controls.Cast<Control>());
+    }
+
+    [WinFormsFact]
+    public void ControlCollection_Add_InvalidTabPageParent_RollbackCallbackDoesNotReplaceException()
+    {
+        using Form form = new();
+        using TabControl tabControl = new();
+        using TabPage movedPage = new() { TabIndex = 5 };
+        using TabPage otherPage = new();
+        tabControl.TabPages.AddRange([movedPage, otherPage]);
+        tabControl.CreateControl();
+        _ = movedPage.Handle;
+
+        bool rollbackCallbackCalled = false;
+        movedPage.ParentChanged += (_, _) =>
+        {
+            if (movedPage.Parent == tabControl)
+            {
+                rollbackCallbackCalled = true;
+                throw new InvalidOperationException();
+            }
+        };
+
+        Assert.Throws<ArgumentException>(() => form.Controls.Add(movedPage));
+
+        Assert.True(rollbackCallbackCalled);
+        Assert.Empty(form.Controls);
+        Assert.Same(tabControl, movedPage.Parent);
+        Assert.Equal<TabPage>([movedPage, otherPage], tabControl.TabPages.Cast<TabPage>());
+        Assert.Equal<Control>([movedPage, otherPage], tabControl.Controls.Cast<Control>());
+        Assert.Equal(5, movedPage.TabIndex);
+        Assert.Equal(tabControl.Handle, PInvoke.GetParent(movedPage));
+    }
+
+    [WinFormsFact]
     public void ControlCollection_Clear_AfterFailedTabPageAdd_DoesNotHang()
     {
         using Form form = new();
@@ -125,18 +183,13 @@ public class Form_ControlCollection
 
         if (createHandle)
         {
-            _ = form.Handle;
+            form.CreateControl(ignoreVisible: true);
+            _ = control.Handle;
+            Assert.True(form.Created);
+            Assert.NotEqual(form.Handle, PInvoke.GetParent(control));
         }
 
-        void ParentChangedHandler(object sender, EventArgs e)
-        {
-            if (createHandle)
-            {
-                _ = control.Handle;
-            }
-
-            throw exception;
-        }
+        void ParentChangedHandler(object sender, EventArgs e) => throw exception;
 
         control.ParentChanged += ParentChangedHandler;
         try
@@ -157,5 +210,33 @@ public class Form_ControlCollection
         {
             Assert.Equal(form.Handle, PInvoke.GetParent(control));
         }
+    }
+
+    [WinFormsFact]
+    public void ControlCollection_Add_ParentChangedRemovesControl_DoesNotReattachNativeWindow()
+    {
+        using Panel source = new();
+        using Form destination = new();
+        using Control control = new();
+        source.Controls.Add(control);
+        source.CreateControl();
+        destination.CreateControl(ignoreVisible: true);
+        Assert.Equal(source.Handle, PInvoke.GetParent(control));
+
+        control.ParentChanged += (_, _) =>
+        {
+            if (control.Parent == destination)
+            {
+                destination.Controls.Remove(control);
+            }
+        };
+
+        destination.Controls.Add(control);
+
+        Assert.Null(control.Parent);
+        Assert.Empty(source.Controls);
+        Assert.Empty(destination.Controls);
+        Assert.True(control.IsHandleCreated);
+        Assert.NotEqual(destination.Handle, PInvoke.GetParent(control));
     }
 }

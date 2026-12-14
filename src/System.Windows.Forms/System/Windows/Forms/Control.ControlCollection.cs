@@ -100,6 +100,7 @@ public partial class Control
 
             using (SuspendLayoutScope scope = new(Owner, performLayout: false))
             {
+                Control? parentBeforeAssignment = value._parent;
                 try
                 {
                     // AssignParent calls into user code - this could throw, which
@@ -110,34 +111,28 @@ public partial class Control
                 catch when (value._parent is null)
                 {
                     // Only roll back a rejected parent assignment, not exceptions from later callbacks.
-                    InnerList.Remove(value);
-                    value._tabIndex = savedTabIndex;
-
-                    if (oldParent is not null)
+                    if (InnerList.Remove(value))
                     {
-                        if (oldParent is TabControl previousTabControl
-                            && value is TabPage previousTabPage
-                            && oldParentTabPageIndex >= 0)
+                        value._tabIndex = savedTabIndex;
+
+                        if (oldParent is not null)
                         {
-                            previousTabControl.TabPages.Insert(oldParentTabPageIndex, previousTabPage);
-                        }
-                        else
-                        {
-                            oldParent.Controls.Add(value);
-                            if (oldParentChildIndex >= 0)
+                            try
                             {
-                                oldParent.Controls.SetChildIndex(value, oldParentChildIndex);
+                                RestoreParent(value, oldParent, oldParentChildIndex, oldParentTabPageIndex, savedTabIndex);
+                            }
+                            catch (Exception ex) when (!ex.IsCriticalException())
+                            {
+                                Debug.WriteLine($"Failed to restore the previous parent: {ex}");
                             }
                         }
-
-                        value._tabIndex = savedTabIndex;
                     }
 
                     throw;
                 }
                 finally
                 {
-                    if (oldParent != value._parent && (Owner._state & States.Created) != 0)
+                    if (value._parent == Owner && parentBeforeAssignment != Owner && (Owner._state & States.Created) != 0)
                     {
                         value.SetParentHandle(Owner.InternalHandle);
                         if (value.Visible)
@@ -154,6 +149,42 @@ public partial class Control
             // exception thrown from AssignParent if the following throws an exception.
             LayoutTransaction.DoLayout(Owner, value, PropertyNames.Parent);
             Owner.OnControlAdded(new ControlEventArgs(value));
+        }
+
+        private static void RestoreParent(Control value, Control parent, int childIndex, int tabPageIndex, int tabIndex)
+        {
+            ControlCollection controls = parent.Controls;
+            TabControl.TabPageCollection? tabPages = tabPageIndex >= 0 && parent is TabControl tabControl
+                ? tabControl.TabPages
+                : null;
+
+            try
+            {
+                if (tabPages is not null && value is TabPage page)
+                {
+                    tabPages.Insert(Math.Min(tabPageIndex, tabPages.Count), page);
+                }
+                else
+                {
+                    controls.Add(value);
+                }
+            }
+            finally
+            {
+                if (value._parent == parent)
+                {
+                    value._tabIndex = tabIndex;
+                    if (childIndex >= 0)
+                    {
+                        controls.SetChildIndex(value, childIndex);
+                    }
+                }
+                else if (tabPages is not null && value is TabPage page && tabPages.Contains(page))
+                {
+                    // TabPages.Insert adds the tab before assigning its parent.
+                    tabPages.Remove(page);
+                }
+            }
         }
 
         int IList.Add(object? control)
