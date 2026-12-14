@@ -162,7 +162,7 @@ public partial class Control
             {
                 if (tabPages is not null && value is TabPage page)
                 {
-                    tabPages.Insert(Math.Min(tabPageIndex, tabPages.Count), page);
+                    tabPages.InsertForRollback(tabPageIndex, page);
                 }
                 else
                 {

@@ -235,6 +235,20 @@ public partial class TabControl
             _owner.Controls.SetChildIndex(tabPage, index);
         }
 
+        internal void InsertForRollback(int index, TabPage tabPage)
+        {
+            try
+            {
+                Insert(Math.Min(index, Count), tabPage);
+            }
+            catch (Exception ex) when (!ex.IsCriticalException() && tabPage.ParentInternal == _owner)
+            {
+                // A throwing ParentChanged handler can interrupt Add before it updates page visibility.
+                _owner.UpdateTabSelection(updateFocus: false);
+                throw;
+            }
+        }
+
         void IList.Insert(int index, object? tabPage)
         {
             if (tabPage is not TabPage actualTabPage)

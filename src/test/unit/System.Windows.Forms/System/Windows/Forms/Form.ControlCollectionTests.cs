@@ -87,16 +87,25 @@ public class Form_ControlCollection
         Assert.Equal<Control>([secondPage, movedPage], tabControl.Controls.Cast<Control>());
     }
 
-    [WinFormsFact]
-    public void ControlCollection_Add_InvalidTabPageParent_RollbackCallbackDoesNotReplaceException()
+    [WinFormsTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ControlCollection_Add_InvalidTabPageParent_RollbackCallbackPreservesParentingAndVisibility(bool moveSelectedPage)
     {
         using Form form = new();
         using TabControl tabControl = new();
         using TabPage movedPage = new() { TabIndex = 5 };
         using TabPage otherPage = new();
         tabControl.TabPages.AddRange([movedPage, otherPage]);
-        tabControl.CreateControl();
+        form.Controls.Add(tabControl);
+        form.Show();
+        tabControl.SelectedTab = moveSelectedPage ? movedPage : otherPage;
         _ = movedPage.Handle;
+        _ = otherPage.Handle;
+
+        Assert.True(tabControl.Visible);
+        Assert.Equal(moveSelectedPage, movedPage.Visible);
+        Assert.Equal(!moveSelectedPage, otherPage.Visible);
 
         bool rollbackCallbackCalled = false;
         movedPage.ParentChanged += (_, _) =>
@@ -111,12 +120,17 @@ public class Form_ControlCollection
         Assert.Throws<ArgumentException>(() => form.Controls.Add(movedPage));
 
         Assert.True(rollbackCallbackCalled);
-        Assert.Empty(form.Controls);
+        Assert.Same(tabControl, Assert.Single(form.Controls));
         Assert.Same(tabControl, movedPage.Parent);
+        Assert.Same(tabControl, otherPage.Parent);
         Assert.Equal<TabPage>([movedPage, otherPage], tabControl.TabPages.Cast<TabPage>());
         Assert.Equal<Control>([movedPage, otherPage], tabControl.Controls.Cast<Control>());
         Assert.Equal(5, movedPage.TabIndex);
         Assert.Equal(tabControl.Handle, PInvoke.GetParent(movedPage));
+        Assert.Equal(tabControl.Handle, PInvoke.GetParent(otherPage));
+        Assert.Same(tabControl.SelectedTab, Assert.Single(tabControl.TabPages.Cast<TabPage>(), page => page.Visible));
+        Assert.Equal(movedPage.Visible, (bool)PInvoke.IsWindowVisible(movedPage));
+        Assert.Equal(otherPage.Visible, (bool)PInvoke.IsWindowVisible(otherPage));
     }
 
     [WinFormsFact]
