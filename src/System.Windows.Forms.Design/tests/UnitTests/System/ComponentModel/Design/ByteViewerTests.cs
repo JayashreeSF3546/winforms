@@ -5,6 +5,9 @@
 
 using System.Drawing;
 using System.Windows.Forms.TestUtilities;
+using Windows.Win32;
+using Windows.Win32.Foundation;
+using Windows.Win32.UI.HiDpi;
 using Point = System.Drawing.Point;
 using Size = System.Drawing.Size;
 
@@ -362,6 +365,131 @@ public class ByteViewerTests
                     Assert.Equal(rows, scrollBar.LargeChange);
                 }
             }
+        }
+    }
+
+    [WinFormsTheory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void ByteViewer_DpiChange_PreservesSiblingActiveControl(bool deferBeforeParent, bool deferParentResize)
+    {
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 15063))
+        {
+            return;
+        }
+
+        DPI_AWARENESS_CONTEXT originalContext = PInvoke.SetThreadDpiAwarenessContextInternal(
+            DPI_AWARENESS_CONTEXT.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
+        try
+        {
+            using Form form = new() { AutoScaleMode = AutoScaleMode.None, ClientSize = new Size(1100, 700) };
+            using TextBox textBox = new() { Dock = DockStyle.Top };
+            using ByteViewer viewer = new() { Dock = DockStyle.Fill };
+            form.Controls.Add(viewer);
+            form.Controls.Add(textBox);
+            Assert.NotEqual(IntPtr.Zero, viewer.Handle);
+            form.ClientSize = new Size(form.ClientSize.Width, form.ClientSize.Height + 660 - viewer.Height);
+            viewer.SetBytes(new byte[1600]);
+            VScrollBar scrollBar = Assert.Single(viewer.Controls.OfType<VScrollBar>());
+            form.ActiveControl = textBox;
+            Assert.Same(textBox, form.ActiveControl);
+            int originalRows = scrollBar.LargeChange;
+            Rectangle bounds = viewer.Bounds;
+            uint newDpi = Math.Max((uint)viewer.DeviceDpi, PInvoke.GetDpiForWindow(viewer)) * 3 / 2;
+
+            if (deferBeforeParent)
+            {
+                viewer.SuspendLayout();
+            }
+
+            PInvokeCore.SendMessage(viewer, PInvokeCore.WM_DPICHANGED_BEFOREPARENT, (WPARAM)newDpi);
+
+            Assert.Equal(bounds, viewer.Bounds);
+            int scaledRows = scrollBar.LargeChange;
+            Assert.True(deferBeforeParent ? scaledRows == originalRows : scaledRows < originalRows);
+            Assert.Same(textBox, form.ActiveControl);
+
+            if (deferParentResize)
+            {
+                viewer.SuspendLayout();
+            }
+
+            const int parentResize = 240;
+            form.ClientSize = new Size(form.ClientSize.Width, form.ClientSize.Height + parentResize);
+
+            Assert.Equal(bounds.Height + parentResize, viewer.Height);
+            Assert.Same(textBox, form.ActiveControl);
+
+            PInvokeCore.SendMessage(viewer, PInvokeCore.WM_DPICHANGED_AFTERPARENT);
+
+            if (deferBeforeParent || deferParentResize)
+            {
+                viewer.ResumeLayout();
+            }
+
+            Assert.Same(textBox, form.ActiveControl);
+            int rowsAfterDpiChange = scrollBar.LargeChange;
+            form.ClientSize = new Size(form.ClientSize.Width, form.ClientSize.Height - parentResize);
+            Assert.True(scrollBar.LargeChange < rowsAfterDpiChange);
+            Assert.Same(scrollBar, form.ActiveControl);
+        }
+        finally
+        {
+            PInvoke.SetThreadDpiAwarenessContextInternal(originalContext);
+        }
+    }
+
+    [WinFormsTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ByteViewer_RecreateHandle_OrdinaryResizeSelectsScrollbar(bool interruptDpiChange)
+    {
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 15063))
+        {
+            return;
+        }
+
+        DPI_AWARENESS_CONTEXT originalContext = PInvoke.SetThreadDpiAwarenessContextInternal(
+            DPI_AWARENESS_CONTEXT.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
+        try
+        {
+            using Form form = new() { AutoScaleMode = AutoScaleMode.None, ClientSize = new Size(1100, 700) };
+            using TextBox textBox = new() { Dock = DockStyle.Top };
+            using SubByteViewer viewer = new() { Dock = DockStyle.Fill };
+            form.Controls.Add(viewer);
+            form.Controls.Add(textBox);
+            Assert.NotEqual(IntPtr.Zero, viewer.Handle);
+            uint originalDpi = PInvoke.GetDpiForWindow(viewer);
+            form.ClientSize = new Size(form.ClientSize.Width, form.ClientSize.Height + 660 - viewer.Height);
+            viewer.SetBytes(new byte[1600]);
+            VScrollBar scrollBar = Assert.Single(viewer.Controls.OfType<VScrollBar>());
+            int originalRows = scrollBar.LargeChange;
+            form.ActiveControl = textBox;
+
+            viewer.SuspendLayout();
+            if (interruptDpiChange)
+            {
+                PInvokeCore.SendMessage(viewer, PInvokeCore.WM_DPICHANGED_BEFOREPARENT, (WPARAM)(originalDpi * 3 / 2));
+            }
+
+            viewer.RecreateHandle();
+            viewer.ResumeLayout(performLayout: false);
+
+            Assert.Equal(originalDpi, PInvoke.GetDpiForWindow(viewer));
+            Assert.Equal(originalRows, scrollBar.LargeChange);
+            Assert.Same(textBox, form.ActiveControl);
+
+            form.ClientSize = new Size(form.ClientSize.Width, form.ClientSize.Height - 240);
+
+            Assert.True(scrollBar.LargeChange < originalRows);
+            Assert.Same(scrollBar, form.ActiveControl);
+        }
+        finally
+        {
+            PInvoke.SetThreadDpiAwarenessContextInternal(originalContext);
         }
     }
 
@@ -1171,6 +1299,8 @@ public class ByteViewerTests
 
         public new void OnDpiChangedAfterParent(EventArgs e)
             => base.OnDpiChangedAfterParent(e);
+
+        public new void RecreateHandle() => base.RecreateHandle();
 
         public new void OnHandleCreated(EventArgs e) => base.OnHandleCreated(e);
 

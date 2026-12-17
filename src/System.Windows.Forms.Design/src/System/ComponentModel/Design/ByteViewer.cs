@@ -60,6 +60,10 @@ public class ByteViewer : TableLayoutPanel
     private int _linesCount;
     private DisplayMode _displayMode;
     private DisplayMode _realDisplayMode;
+    private int _layoutDpi;
+    private int _lastLayoutDpi;
+    private bool _dpiChangePending;
+    private bool _dpiLayoutPending;
 
     /// <summary>
     ///  Initializes a new instance of the <see cref="ByteViewer"/> class.
@@ -88,6 +92,7 @@ public class ByteViewer : TableLayoutPanel
 
     private void UpdateScaling(int dpi)
     {
+        _layoutDpi = dpi;
         _borderGap = ScaleHelper.ScaleToDpi(BASE_BORDER_GAP, dpi);
         _insetGap = ScaleHelper.ScaleToDpi(BASE_INSET_GAP, dpi);
         _cellHeight = ScaleHelper.ScaleToDpi(BASE_CELL_HEIGHT, dpi);
@@ -474,6 +479,7 @@ public class ByteViewer : TableLayoutPanel
     {
         // Computes DPI-scaled layout metrics, including the scrollbar dimensions.
         UpdateScaling(DeviceDpi);
+        _lastLayoutDpi = _layoutDpi;
 
         // For backwards compatibility
         Size = new Size(
@@ -552,9 +558,7 @@ public class ByteViewer : TableLayoutPanel
         base.RescaleConstantsForDpi(deviceDpiOld, deviceDpiNew);
 
         // Handle creation can discover a different DPI without an after-parent notification.
-        UpdateScaling(deviceDpiNew);
-        PerformLayout();
-        Invalidate();
+        UpdateDpiLayout(deviceDpiNew);
     }
 
     /// <summary>
@@ -568,10 +572,57 @@ public class ByteViewer : TableLayoutPanel
     {
         base.OnDpiChangedAfterParent(e);
 
-        // Recompute DPI-scaled metrics and any state that depends on DPI, then repaint.
-        UpdateScaling(DeviceDpi);
+        UpdateDpiLayout(DeviceDpi);
+    }
+
+    private void UpdateDpiLayout(int dpi)
+    {
+        // A parent resize can defer layout until after both DPI notifications.
+        _dpiLayoutPending |= _dpiChangePending;
+        UpdateScaling(dpi);
         PerformLayout();
         Invalidate();
+    }
+
+    /// <inheritdoc/>
+    protected override void WndProc(ref Message m)
+    {
+        switch ((uint)m.Msg)
+        {
+            case PInvokeCore.WM_DPICHANGED_BEFOREPARENT:
+                // The parent can resize the viewer between the two notifications.
+                _dpiChangePending = true;
+                try
+                {
+                    base.WndProc(ref m);
+                }
+                catch
+                {
+                    _dpiChangePending = false;
+                    _dpiLayoutPending = false;
+                    throw;
+                }
+
+                return;
+            case PInvokeCore.WM_DPICHANGED_AFTERPARENT:
+                try
+                {
+                    base.WndProc(ref m);
+                }
+                finally
+                {
+                    _dpiChangePending = false;
+                }
+
+                return;
+            case PInvokeCore.WM_DESTROY:
+                // Deferred layout from this handle does not belong to its replacement.
+                _dpiChangePending = false;
+                _dpiLayoutPending = false;
+                break;
+        }
+
+        base.WndProc(ref m);
     }
 
     /// <summary>
@@ -611,6 +662,10 @@ public class ByteViewer : TableLayoutPanel
         // Must call this first since we might return
         base.OnLayout(e);
 
+        bool selectScrollBar = !_dpiChangePending && !_dpiLayoutPending && _layoutDpi == _lastLayoutDpi;
+        _dpiLayoutPending = false;
+        _lastLayoutDpi = _layoutDpi;
+
         // Use DPI-scaled client start and cell height
         int rows = (ClientSize.Height - 2 * (_borderGap + _insetGap)) / _cellHeight;
         if (rows >= 0 && rows != _rowCount)
@@ -634,14 +689,22 @@ public class ByteViewer : TableLayoutPanel
         {
             if (_linesCount > _rowCount)
             {
-                _scrollBar.Hide();
+                bool isHexdump = _realDisplayMode == DisplayMode.Hexdump;
+                if (!isHexdump || selectScrollBar)
+                {
+                    _scrollBar.Hide();
+                }
+
                 _scrollBar.Maximum = _linesCount - 1;
                 _scrollBar.LargeChange = _rowCount;
                 _scrollBar.Enabled = true;
-                if (_realDisplayMode == DisplayMode.Hexdump)
+                if (isHexdump)
                 {
                     _scrollBar.Show();
-                    _scrollBar.Select();
+                    if (selectScrollBar)
+                    {
+                        _scrollBar.Select();
+                    }
                 }
             }
             else
