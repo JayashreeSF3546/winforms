@@ -1174,6 +1174,27 @@ public class ControlControlCollectionTests
     }
 
     [WinFormsFact]
+    public void ControlCollection_Add_AssignParentThrowsBeforeParentAssignment_RollsBackEntry()
+    {
+        using Control owner = new();
+        using Control sibling = new();
+        using ThrowingFontControl control = new();
+        owner.Controls.Add(sibling);
+
+        InvalidOperationException exception = Assert.Throws<InvalidOperationException>(
+            () => owner.Controls.Add(control));
+
+        Assert.Same(control.FontException, exception);
+        Assert.Null(control.Parent);
+        Assert.Equal(new Control[] { sibling }, owner.Controls.Cast<Control>());
+
+        owner.Controls.Clear();
+
+        Assert.Empty(owner.Controls);
+        Assert.Null(sibling.Parent);
+    }
+
+    [WinFormsFact]
     public void ControlCollection_Add_OwnerParent_ThrowsArgumentException()
     {
         using Control parent = new();
@@ -3605,5 +3626,12 @@ public class ControlControlCollectionTests
         public new void DestroyHandle() => base.DestroyHandle();
 
         public new void SetTopLevel(bool value) => base.SetTopLevel(value);
+    }
+
+    private sealed class ThrowingFontControl : Control
+    {
+        public InvalidOperationException FontException { get; } = new();
+
+        public override Font Font => throw FontException;
     }
 }

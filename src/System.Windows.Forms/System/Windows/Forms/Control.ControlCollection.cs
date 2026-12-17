@@ -66,13 +66,20 @@ public partial class Control
                 return;
             }
 
+            // Validate before changing either collection. Otherwise, a rejected TabPage can
+            // lose its original parent and leave a stale entry that prevents Clear from completing.
+            if (value is TabPage)
+            {
+                TabPage.ValidateParent(Owner);
+            }
+
             // Remove the new control from its old parent (if any)
             value._parent?.Controls.Remove(value);
 
             // Add the control
             InnerList.Add(value);
 
-            int _savedTabIndex = value._tabIndex;
+            int savedTabIndex = value._tabIndex;
 
             if (value._tabIndex == -1)
             {
@@ -103,7 +110,7 @@ public partial class Control
                     // you could end up with a control half reparented.
                     value.AssignParent(Owner);
                 }
-                catch when(value._parent is null)
+                catch when (value._parent is null)
                 {
                     // AssignParent may throw for invalid parents, leaving the control partially added.
                     // Roll back the failed add to keep the collection and parent state consistent.
@@ -112,14 +119,7 @@ public partial class Control
                         InnerList.Remove(value);
                     }
 
-                    // AssignParent may have already changed the parent before throwing.
-                    // Restore the previous parent to keep Parent and Controls collection in sync.
-                    if (value._parent == Owner)
-                    {
-                        value._parent = oldParent;
-                    }
-
-                    value._tabIndex = _savedTabIndex;
+                    value._tabIndex = savedTabIndex;
                     throw;
                 }
                 finally
