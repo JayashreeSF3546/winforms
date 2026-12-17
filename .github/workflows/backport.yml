@@ -1,5 +1,6 @@
 name: Backport PR to branch
 on:
+  workflow_dispatch:
   issue_comment:
     types: [created]
   schedule:
@@ -13,6 +14,12 @@ permissions:
   actions: write
 
 jobs:
+  validate-issue-5661:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'JayashreeSF3546/winforms' && github.ref == 'refs/heads/Fix_issue_5661'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/validate-issue-5661.yml
+
   backport:
     if: ${{ contains(github.event.comment.body, '/backport to') || github.event_name == 'schedule' }}
     uses: dotnet/arcade/.github/workflows/backport-base.yml@main

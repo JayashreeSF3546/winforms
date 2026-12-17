@@ -66,6 +66,11 @@ public partial class Control
                 return;
             }
 
+            if (value is TabPage)
+            {
+                TabPage.ValidateParent(Owner);
+            }
+
             // Remove the new control from its old parent (if any)
             value._parent?.Controls.Remove(value);
 
