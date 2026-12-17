@@ -66,6 +66,8 @@ public partial class Control
                 return;
             }
 
+            // Validate before changing either collection. Otherwise, a rejected TabPage can
+            // lose its original parent and leave a stale entry that prevents Clear from completing.
             if (value is TabPage)
             {
                 TabPage.ValidateParent(Owner);

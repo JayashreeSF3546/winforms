@@ -44,11 +44,15 @@ public class Form_ControlCollection
             tabControl.SelectedTab = page;
         }
 
+        IntPtr pageHandle = IntPtr.Zero;
+        HWND nativeParent = default;
         if (createHandles)
         {
             _ = form.Handle;
             _ = tabControl.Handle;
-            _ = page.Handle;
+            pageHandle = page.Handle;
+            nativeParent = PInvoke.GetParent(page);
+            Assert.Equal(tabControl.HWND, nativeParent);
         }
 
         int parentChangedCount = 0;
@@ -63,6 +67,12 @@ public class Form_ControlCollection
         Assert.Equal(0, parentChangedCount);
         Assert.Equal(0, controlRemovedCount);
         Assert.Equal(createHandles, page.IsHandleCreated);
+        if (createHandles)
+        {
+            Assert.Equal(pageHandle, page.Handle);
+            Assert.Equal(nativeParent, PInvoke.GetParent(page));
+        }
+
         if (hasParent)
         {
             Assert.Collection(tabControl.TabPages.Cast<TabPage>(),
