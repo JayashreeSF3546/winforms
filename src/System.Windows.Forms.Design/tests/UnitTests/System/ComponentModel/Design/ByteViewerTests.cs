@@ -9,6 +9,7 @@ using Windows.Win32;
 using Windows.Win32.Foundation;
 using Windows.Win32.UI.HiDpi;
 using Point = System.Drawing.Point;
+using Rectangle = System.Drawing.Rectangle;
 using Size = System.Drawing.Size;
 
 namespace System.ComponentModel.Design.Tests;
@@ -389,12 +390,15 @@ public class ByteViewerTests
             using ByteViewer viewer = new() { Dock = DockStyle.Fill };
             form.Controls.Add(viewer);
             form.Controls.Add(textBox);
+            form.Show();
             Assert.NotEqual(IntPtr.Zero, viewer.Handle);
             form.ClientSize = new Size(form.ClientSize.Width, form.ClientSize.Height + 660 - viewer.Height);
             viewer.SetBytes(new byte[1600]);
             VScrollBar scrollBar = Assert.Single(viewer.Controls.OfType<VScrollBar>());
-            form.ActiveControl = textBox;
+            textBox.Focus();
             Assert.Same(textBox, form.ActiveControl);
+            Assert.Equal((HWND)textBox.Handle, PInvoke.GetFocus());
+            Assert.True(textBox.Focused);
             int originalRows = scrollBar.LargeChange;
             Rectangle bounds = viewer.Bounds;
             uint newDpi = Math.Max((uint)viewer.DeviceDpi, PInvoke.GetDpiForWindow(viewer)) * 3 / 2;
@@ -410,6 +414,8 @@ public class ByteViewerTests
             int scaledRows = scrollBar.LargeChange;
             Assert.True(deferBeforeParent ? scaledRows == originalRows : scaledRows < originalRows);
             Assert.Same(textBox, form.ActiveControl);
+            Assert.Equal((HWND)textBox.Handle, PInvoke.GetFocus());
+            Assert.True(textBox.Focused);
 
             if (deferParentResize)
             {
@@ -421,6 +427,7 @@ public class ByteViewerTests
 
             Assert.Equal(bounds.Height + parentResize, viewer.Height);
             Assert.Same(textBox, form.ActiveControl);
+            Assert.Equal((HWND)textBox.Handle, PInvoke.GetFocus());
 
             PInvokeCore.SendMessage(viewer, PInvokeCore.WM_DPICHANGED_AFTERPARENT);
 
@@ -430,10 +437,130 @@ public class ByteViewerTests
             }
 
             Assert.Same(textBox, form.ActiveControl);
+            Assert.Equal((HWND)textBox.Handle, PInvoke.GetFocus());
+            Assert.True(textBox.Focused);
             int rowsAfterDpiChange = scrollBar.LargeChange;
             form.ClientSize = new Size(form.ClientSize.Width, form.ClientSize.Height - parentResize);
             Assert.True(scrollBar.LargeChange < rowsAfterDpiChange);
             Assert.Same(scrollBar, form.ActiveControl);
+        }
+        finally
+        {
+            PInvoke.SetThreadDpiAwarenessContextInternal(originalContext);
+        }
+    }
+
+    [WinFormsTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ByteViewer_PerMonitorDpiMove_PreservesNativeFocus(bool recreateHandleDuringDpiChange)
+    {
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 15063))
+        {
+            Assert.Skip("Per-monitor DPI awareness requires Windows 10 version 1703 or later.");
+        }
+
+        DPI_AWARENESS_CONTEXT originalContext = PInvoke.SetThreadDpiAwarenessContextInternal(
+            DPI_AWARENESS_CONTEXT.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
+        try
+        {
+            using Form form = new()
+            {
+                AutoScaleMode = AutoScaleMode.None,
+                StartPosition = FormStartPosition.Manual,
+                ClientSize = new Size(1100, 700)
+            };
+            using TextBox textBox = new() { Dock = DockStyle.Top };
+            using SubByteViewer viewer = new() { Dock = DockStyle.Fill };
+            form.Controls.Add(viewer);
+            form.Controls.Add(textBox);
+
+            Screen[] screens = Screen.AllScreens;
+            form.Location = new Point(screens[0].WorkingArea.Left + 40, screens[0].WorkingArea.Top + 40);
+            form.Show();
+            viewer.SetBytes(new byte[1600]);
+            VScrollBar scrollBar = Assert.Single(viewer.Controls.OfType<VScrollBar>());
+            textBox.Focus();
+            Assert.Equal((HWND)textBox.Handle, PInvoke.GetFocus());
+
+            uint initialDpi = PInvoke.GetDpiForWindow(viewer);
+            int initialRows = scrollBar.LargeChange;
+            Rectangle initialViewerBounds = viewer.Bounds;
+            bool dpiChangeReceived = false;
+            bool focusPreservedBeforeParent = false;
+            bool boundsPreservedBeforeParent = false;
+            int rowsBeforeParent = initialRows;
+            uint replacementHandleDpi = initialDpi;
+            viewer.DpiChangedBeforeParent += (_, _) =>
+            {
+                if (viewer.DeviceDpi == initialDpi)
+                {
+                    return;
+                }
+
+                dpiChangeReceived = true;
+                focusPreservedBeforeParent = PInvoke.GetFocus() == (HWND)textBox.Handle;
+                boundsPreservedBeforeParent = viewer.Bounds == initialViewerBounds;
+                rowsBeforeParent = scrollBar.LargeChange;
+
+                if (recreateHandleDuringDpiChange)
+                {
+                    viewer.RecreateHandle();
+                    replacementHandleDpi = PInvoke.GetDpiForWindow(viewer);
+                    viewer.ResumeLayout(performLayout: false);
+                }
+            };
+
+            if (recreateHandleDuringDpiChange)
+            {
+                viewer.SuspendLayout();
+            }
+
+            bool reachedDifferentDpi = false;
+            foreach (Screen screen in screens.Skip(1))
+            {
+                form.Location = new Point(screen.WorkingArea.Left + 40, screen.WorkingArea.Top + 40);
+                long timeout = Environment.TickCount64 + 5000;
+                while (Environment.TickCount64 < timeout && form.DeviceDpi == initialDpi)
+                {
+                    Application.DoEvents();
+                    Thread.Sleep(10);
+                }
+
+                if (form.DeviceDpi != initialDpi)
+                {
+                    reachedDifferentDpi = true;
+                    break;
+                }
+            }
+
+            if (!reachedDifferentDpi)
+            {
+                Assert.Skip("No connected monitor with a different DPI is available.");
+            }
+
+            Assert.True(dpiChangeReceived);
+            Assert.True(focusPreservedBeforeParent);
+            Assert.True(boundsPreservedBeforeParent);
+            Assert.Equal((HWND)textBox.Handle, PInvoke.GetFocus());
+
+            if (recreateHandleDuringDpiChange)
+            {
+                Assert.NotEqual(initialDpi, replacementHandleDpi);
+                Assert.Equal(PInvoke.GetDpiForWindow(form), replacementHandleDpi);
+                form.ClientSize = new Size(form.ClientSize.Width, form.ClientSize.Height + 120);
+                Application.DoEvents();
+                Assert.NotEqual(initialRows, scrollBar.LargeChange);
+                Assert.Equal((HWND)textBox.Handle, PInvoke.GetFocus());
+            }
+            else
+            {
+                Assert.NotEqual(initialRows, rowsBeforeParent);
+                Assert.NotEqual(initialDpi, PInvoke.GetDpiForWindow(viewer));
+            }
+
+            Assert.True(textBox.Focused);
         }
         finally
         {
