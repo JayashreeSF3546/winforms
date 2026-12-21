@@ -97,6 +97,8 @@ public partial class Control
                 value._tabIndex = nextTabIndex;
             }
 
+            int assignedTabIndex = value._tabIndex;
+
             // If we don't suspend layout, AssignParent will indirectly trigger a layout event
             // before we're ready (AssignParent will fire a PropertyChangedEvent("Visible"), which calls PerformLayout)
 
@@ -110,8 +112,9 @@ public partial class Control
                     // you could end up with a control half reparented.
                     value.AssignParent(Owner);
                 }
-                catch when (value._parent is null)
+                catch when (Owner is Form && value is not MdiClient && value._parent is null)
                 {
+                    // Specialized collections can register children separately before calling Add.
                     // Add appends the child. Search backward by reference so rollback can't
                     // remove a different child that compares equal.
                     for (int index = InnerList.Count - 1; index >= 0; index--)
@@ -119,11 +122,16 @@ public partial class Control
                         if (ReferenceEquals(InnerList[index], value))
                         {
                             InnerList.RemoveAt(index);
+
+                            if (savedTabIndex == -1 && value._tabIndex == assignedTabIndex)
+                            {
+                                value._tabIndex = savedTabIndex;
+                            }
+
                             break;
                         }
                     }
 
-                    value._tabIndex = savedTabIndex;
                     throw;
                 }
                 finally
