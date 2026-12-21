@@ -112,11 +112,15 @@ public partial class Control
                 }
                 catch when (value._parent is null)
                 {
-                    // AssignParent may throw for invalid parents, leaving the control partially added.
-                    // Roll back the failed add to keep the collection and parent state consistent.
-                    if (InnerList.Contains(value))
+                    // Add appends the child. Search backward by reference so rollback can't
+                    // remove a different child that compares equal.
+                    for (int index = InnerList.Count - 1; index >= 0; index--)
                     {
-                        InnerList.Remove(value);
+                        if (ReferenceEquals(InnerList[index], value))
+                        {
+                            InnerList.RemoveAt(index);
+                            break;
+                        }
                     }
 
                     value._tabIndex = savedTabIndex;

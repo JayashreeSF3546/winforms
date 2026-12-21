@@ -1173,20 +1173,24 @@ public class ControlControlCollectionTests
         Assert.Throws<ArgumentException>(() => collection.Add(owner));
     }
 
-    [WinFormsFact]
-    public void ControlCollection_Add_AssignParentThrowsBeforeParentAssignment_RollsBackEntry()
+    [WinFormsTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ControlCollection_Add_AssignParentThrowsBeforeParentAssignment_RollsBackEntry(bool equalSibling)
     {
         using Control owner = new();
-        using Control sibling = new();
-        using ThrowingFontControl control = new();
+        using Control sibling = equalSibling ? new EqualFontControl() : new Control();
+        InvalidOperationException fontException = new();
+        using EqualFontControl control = new() { FontException = fontException };
         owner.Controls.Add(sibling);
 
         InvalidOperationException exception = Assert.Throws<InvalidOperationException>(
             () => owner.Controls.Add(control));
 
-        Assert.Same(control.FontException, exception);
+        Assert.Same(fontException, exception);
         Assert.Null(control.Parent);
-        Assert.Equal(new Control[] { sibling }, owner.Controls.Cast<Control>());
+        Assert.Same(sibling, Assert.Single(owner.Controls));
+        Assert.Same(owner, sibling.Parent);
 
         owner.Controls.Clear();
 
@@ -3628,10 +3632,17 @@ public class ControlControlCollectionTests
         public new void SetTopLevel(bool value) => base.SetTopLevel(value);
     }
 
-    private sealed class ThrowingFontControl : Control
+    /// <summary>
+    ///  Simulates distinct controls that compare equal and can fail a font lookup.
+    /// </summary>
+    private sealed class EqualFontControl : Control
     {
-        public InvalidOperationException FontException { get; } = new();
+        public InvalidOperationException FontException { get; init; }
 
-        public override Font Font => throw FontException;
+        public override Font Font => FontException is null ? base.Font : throw FontException;
+
+        public override bool Equals(object obj) => obj is EqualFontControl;
+
+        public override int GetHashCode() => typeof(EqualFontControl).GetHashCode();
     }
 }
