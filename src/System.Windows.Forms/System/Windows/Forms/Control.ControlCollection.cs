@@ -66,11 +66,20 @@ public partial class Control
                 return;
             }
 
+            // Validate before changing either collection. Otherwise, a rejected TabPage can
+            // lose its original parent and leave a stale entry that prevents Clear from completing.
+            if (value is TabPage)
+            {
+                TabPage.ValidateParent(Owner);
+            }
+
             // Remove the new control from its old parent (if any)
             value._parent?.Controls.Remove(value);
 
             // Add the control
             InnerList.Add(value);
+
+            int savedTabIndex = value._tabIndex;
 
             if (value._tabIndex == -1)
             {
@@ -88,6 +97,8 @@ public partial class Control
                 value._tabIndex = nextTabIndex;
             }
 
+            int assignedTabIndex = value._tabIndex;
+
             // If we don't suspend layout, AssignParent will indirectly trigger a layout event
             // before we're ready (AssignParent will fire a PropertyChangedEvent("Visible"), which calls PerformLayout)
 
@@ -100,6 +111,28 @@ public partial class Control
                     // would make us short-circuit the rest of the reparenting logic.
                     // you could end up with a control half reparented.
                     value.AssignParent(Owner);
+                }
+                catch when (Owner is Form && value is not MdiClient && value._parent is null)
+                {
+                    // Specialized collections can register children separately before calling Add.
+                    // Add appends the child. Search backward by reference so rollback can't
+                    // remove a different child that compares equal.
+                    for (int index = InnerList.Count - 1; index >= 0; index--)
+                    {
+                        if (ReferenceEquals(InnerList[index], value))
+                        {
+                            InnerList.RemoveAt(index);
+
+                            if (savedTabIndex == -1 && value._tabIndex == assignedTabIndex)
+                            {
+                                value._tabIndex = savedTabIndex;
+                            }
+
+                            break;
+                        }
+                    }
+
+                    throw;
                 }
                 finally
                 {

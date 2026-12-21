@@ -488,12 +488,16 @@ public partial class TabPage : Panel
     /// </summary>
     internal override void AssignParent(Control? value)
     {
-        if (value is not null and not TabControl)
-        {
-            throw new ArgumentException(string.Format(SR.TabControlTabPageNotOnTabControl, value.GetType().FullName));
-        }
-
+        ValidateParent(value);
         base.AssignParent(value);
+    }
+
+    internal static void ValidateParent(Control? parent)
+    {
+        if (parent is not null and not TabControl)
+        {
+            throw new ArgumentException(string.Format(SR.TabControlTabPageNotOnTabControl, parent.GetType().FullName));
+        }
     }
 
     /// <summary>

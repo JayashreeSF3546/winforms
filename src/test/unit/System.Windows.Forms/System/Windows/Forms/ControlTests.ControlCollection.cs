@@ -1173,6 +1173,89 @@ public class ControlControlCollectionTests
         Assert.Throws<ArgumentException>(() => collection.Add(owner));
     }
 
+    [WinFormsTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ControlCollection_Add_AssignParentThrowsBeforeParentAssignment_RollsBackEntry(bool equalSibling)
+    {
+        using Form owner = new();
+        using Control sibling = equalSibling ? new EqualFontControl() : new Control();
+        InvalidOperationException fontException = new();
+        using EqualFontControl control = new() { FontException = fontException };
+        sibling.TabIndex = 5;
+        owner.Controls.Add(sibling);
+
+        InvalidOperationException exception = Assert.Throws<InvalidOperationException>(
+            () => owner.Controls.Add(control));
+
+        Assert.Same(fontException, exception);
+        Assert.Null(control.Parent);
+        Assert.Same(sibling, Assert.Single(owner.Controls));
+        Assert.Same(owner, sibling.Parent);
+        Assert.Equal(0, control.TabIndex);
+
+        owner.Controls.Clear();
+
+        Assert.Empty(owner.Controls);
+        Assert.Null(sibling.Parent);
+    }
+
+    [WinFormsFact]
+    public void ControlCollection_Add_ParentChangedRemovesControlAndThrows_PreservesTabIndex()
+    {
+        using Form owner = new();
+        using Control control = new() { TabIndex = 1 };
+        InvalidOperationException expected = new();
+        control.ParentChanged += (_, _) =>
+        {
+            if (ReferenceEquals(control.Parent, owner))
+            {
+                control.TabIndex = 2;
+                owner.Controls.Remove(control);
+                throw expected;
+            }
+        };
+
+        Assert.Same(expected, Assert.Throws<InvalidOperationException>(() => owner.Controls.Add(control)));
+        Assert.Empty(owner.Controls);
+        Assert.Null(control.Parent);
+        Assert.Equal(2, control.TabIndex);
+    }
+
+    [WinFormsFact]
+    public void ControlCollection_Add_FontGetterChangesTabIndexAndThrows_PreservesTabIndex()
+    {
+        using Form owner = new();
+        using Control sibling = new() { TabIndex = 5 };
+        Mock<Control> controlMock = new() { CallBase = true };
+        using Control control = controlMock.Object;
+        InvalidOperationException expected = new();
+        controlMock.SetupGet(c => c.Font).Callback(() => control.TabIndex = 2).Throws(expected);
+        owner.Controls.Add(sibling);
+
+        Assert.Same(expected, Assert.Throws<InvalidOperationException>(() => owner.Controls.Add(control)));
+        Assert.Same(sibling, Assert.Single(owner.Controls));
+        Assert.Null(control.Parent);
+        Assert.Equal(2, control.TabIndex);
+    }
+
+    [WinFormsFact]
+    public void ControlCollection_Add_TabPageFontGetterThrows_LeavesTabAvailableForRemoval()
+    {
+        using TabControl owner = new();
+        Mock<TabPage> pageMock = new() { CallBase = true };
+        using TabPage page = pageMock.Object;
+        InvalidOperationException expected = new();
+        pageMock.SetupGet(p => p.Font).Throws(expected);
+
+        Assert.Same(expected, Assert.Throws<InvalidOperationException>(() => owner.TabPages.Add(page)));
+        Assert.Same(page, Assert.Single(owner.TabPages));
+
+        owner.TabPages.RemoveAt(0);
+
+        Assert.Empty(owner.TabPages);
+    }
+
     [WinFormsFact]
     public void ControlCollection_Add_OwnerParent_ThrowsArgumentException()
     {
@@ -3605,5 +3688,19 @@ public class ControlControlCollectionTests
         public new void DestroyHandle() => base.DestroyHandle();
 
         public new void SetTopLevel(bool value) => base.SetTopLevel(value);
+    }
+
+    /// <summary>
+    ///  Simulates distinct controls that compare equal and can fail a font lookup.
+    /// </summary>
+    private sealed class EqualFontControl : Control
+    {
+        public InvalidOperationException FontException { get; init; }
+
+        public override Font Font => FontException is null ? base.Font : throw FontException;
+
+        public override bool Equals(object obj) => obj is EqualFontControl;
+
+        public override int GetHashCode() => typeof(EqualFontControl).GetHashCode();
     }
 }
