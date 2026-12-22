@@ -432,23 +432,29 @@ public sealed class WinFormsApplication : IDisposable
         {
             NotifyStopping();
             CaptureFailure(() => _singleInstance?.StopForApplicationAsync(this).GetAwaiter().GetResult());
-            if (_uiShutdownCallbacks is not null)
-            {
-                RecordException(new InvalidOperationException(SR.WinFormsApplication_UiShutdownInterrupted));
-                _deferredClosingForm = null;
-                _completeDeferredClose = null;
-                _completeDeferredExit = null;
-            }
-
             if (_uiShutdownTask is { IsCompleted: true })
             {
                 CaptureFailure(() => _uiShutdownTask.GetAwaiter().GetResult());
             }
 
+            Action? interruptedExit = null;
             lock (_stateLock)
             {
                 _cleanupStarted = true;
                 _dispatcher = null;
+                if (_uiShutdownCallbacks is not null)
+                {
+                    RecordException(new InvalidOperationException(SR.WinFormsApplication_UiShutdownInterrupted));
+                    _deferredClosingForm = null;
+                    _completeDeferredClose = null;
+                    interruptedExit = _completeDeferredExit;
+                    _completeDeferredExit = null;
+                }
+            }
+
+            if (interruptedExit is not null)
+            {
+                CaptureFailure(interruptedExit);
             }
 
             CaptureFailure(() => threadContext.Dispose(postQuit: false));
@@ -563,57 +569,86 @@ public sealed class WinFormsApplication : IDisposable
         ArgumentNullException.ThrowIfNull(shutdown);
         VerifyAccess();
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (!_running || !_loopEntered || !Application.MessageLoop || !SupportsUiShutdownContext || StopRequested)
+        lock (_stateLock)
         {
-            throw new InvalidOperationException(SR.WinFormsApplication_UiShutdownRegistration);
-        }
+            if (!_running || !_loopEntered || !Application.MessageLoop || !SupportsUiShutdownContext || _stopRequested)
+            {
+                throw new InvalidOperationException(SR.WinFormsApplication_UiShutdownRegistration);
+            }
 
-        (_uiShutdownCallbacks ??= []).Add(shutdown);
+            (_uiShutdownCallbacks ??= []).Add(shutdown);
+        }
     }
 
     internal bool IsUiShutdownDeferred(Form closingForm)
-        => ReferenceEquals(_deferredClosingForm, closingForm)
-            || (_uiShutdownCallbacks is not null && (_uiStopping || _completeDeferredExit is not null)
-                && ReferenceEquals(_context?.MainForm, closingForm));
+    {
+        lock (_stateLock)
+        {
+            return ReferenceEquals(_deferredClosingForm, closingForm)
+                || (_uiShutdownCallbacks is not null && (_uiStopping || _completeDeferredExit is not null)
+                    && ReferenceEquals(_context?.MainForm, closingForm));
+        }
+    }
 
-    internal bool IsApplicationExitDeferred => _completeDeferredExit is not null
-        || (_uiShutdownCallbacks is not null && _uiStopping && _deferredClosingForm is null);
+    internal bool IsApplicationExitDeferred
+    {
+        get
+        {
+            lock (_stateLock)
+            {
+                return _completeDeferredExit is not null
+                    || (_uiShutdownCallbacks is not null && _uiStopping && _deferredClosingForm is null);
+            }
+        }
+    }
 
     internal bool IsPartOfDeferredFormClose(Form form)
-        => _deferredClosingForm is { } closingForm
+    {
+        Form? closingForm;
+        lock (_stateLock)
+        {
+            closingForm = _deferredClosingForm;
+        }
+
+        return closingForm is not null
             && (ReferenceEquals(form, closingForm) || ReferenceEquals(form.Owner, closingForm)
                 || (form.IsHandleCreated && ReferenceEquals(form.MdiParent, closingForm)));
+    }
 
     private bool CanDeferUiShutdown => _uiShutdownCallbacks is not null && !_cleanupStarted && !_disposed;
 
     internal bool TryDeferFormClose(Form form, CloseReason reason)
     {
-        if (!CanDeferUiShutdown || !ReferenceEquals(_context?.MainForm, form))
+        lock (_stateLock)
         {
-            return false;
-        }
+            if (!CanDeferUiShutdown || !ReferenceEquals(_context?.MainForm, form))
+            {
+                return false;
+            }
 
-        if (!_uiStopping)
-        {
-            _deferredClosingForm = form;
-            _completeDeferredClose = () => form.CompleteDeferredClose(reason);
+            if (!_uiStopping && _completeDeferredExit is null)
+            {
+                _deferredClosingForm = form;
+                _completeDeferredClose = () => form.CompleteDeferredClose(reason);
+            }
         }
 
         RequestStop();
         return true;
     }
 
-    internal bool TryDeferApplicationExit(Action<Action?> completeExit)
+    internal bool TryDeferApplicationExit(Action completeExit)
     {
-        if (!CanDeferUiShutdown)
+        lock (_stateLock)
         {
-            return false;
-        }
+            if (!CanDeferUiShutdown)
+            {
+                return false;
+            }
 
-        Action? completeClose = _completeDeferredClose;
-        _completeDeferredExit = () => completeExit(completeClose is null ? null : () => CaptureFailure(completeClose));
-        RequestStop();
-        return true;
+            _completeDeferredExit = completeExit;
+            return true;
+        }
     }
 
     internal bool TryDeferUiShutdown()
@@ -1219,12 +1254,31 @@ public sealed class WinFormsApplication : IDisposable
         }
         finally
         {
-            _uiShutdownCallbacks = null;
-            Action? completeClose = _completeDeferredExit ?? _completeDeferredClose;
-            _deferredClosingForm = null;
-            _completeDeferredClose = null;
-            _completeDeferredExit = null;
-            ExitOnUiThread(completeClose);
+            Action? completeClose;
+            Action? completeExit;
+            lock (_stateLock)
+            {
+                _uiShutdownCallbacks = null;
+                completeClose = _completeDeferredClose;
+                completeExit = _completeDeferredExit;
+                _deferredClosingForm = null;
+                _completeDeferredClose = null;
+                _completeDeferredExit = null;
+            }
+
+            if (completeExit is null)
+            {
+                ExitOnUiThread(completeClose);
+            }
+            else
+            {
+                if (completeClose is not null)
+                {
+                    CaptureFailure(completeClose);
+                }
+
+                CaptureFailure(completeExit);
+            }
         }
     }
 
@@ -1247,10 +1301,15 @@ public sealed class WinFormsApplication : IDisposable
         }
         finally
         {
-            if (_threadContext is { PostedQuit: false } threadContext)
-            {
-                threadContext.PostQuit();
-            }
+            PostQuitForShutdown();
+        }
+    }
+
+    internal void PostQuitForShutdown()
+    {
+        if (_threadContext is { PostedQuit: false } threadContext)
+        {
+            threadContext.PostQuit();
         }
     }
 

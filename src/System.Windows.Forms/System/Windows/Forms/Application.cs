@@ -7,6 +7,7 @@ using System.Globalization;
 using System.Reflection;
 using System.Text;
 using System.Windows.Forms.VisualStyles;
+using Microsoft.Extensions.WinForms;
 using Microsoft.Office;
 using Microsoft.Win32;
 using Directory = System.IO.Directory;
@@ -66,6 +67,7 @@ public sealed partial class Application
 
     // Used to avoid recursive exit
     private static bool s_exiting;
+    private static bool s_exitDeferred;
 
     private static bool s_parkingWindowCreated;
 
@@ -1158,18 +1160,11 @@ public sealed partial class Application
     {
         lock (s_internalSyncObject)
         {
-            if (s_exiting)
+            if (s_exiting || s_exitDeferred || ThreadContext.CurrentApplicationRunner?.IsApplicationExitDeferred == true)
             {
-                // Recursive call to Exit
+                // Recursive call or an exit already waiting on UI cleanup.
                 e?.Cancel = false;
 
-                return;
-            }
-
-            var runner = ThreadContext.CurrentApplicationRunner;
-            if (runner?.IsApplicationExitDeferred == true)
-            {
-                e?.Cancel = false;
                 return;
             }
 
@@ -1177,6 +1172,7 @@ public sealed partial class Application
 
             try
             {
+                List<WinFormsApplication>? runners = ThreadContext.GetApplicationRunners();
                 // Raise the FormClosing and FormClosed events for each open form
                 HashSet<Form>? processedForms = null;
                 if (s_forms?.Count > 0)
@@ -1192,7 +1188,7 @@ public sealed partial class Application
                             continue;
                         }
 
-                        if (runner?.IsPartOfDeferredFormClose(form) == true)
+                        if (runners?.Exists(runner => runner.IsPartOfDeferredFormClose(form)) == true)
                         {
                             // The accepted window close will deliver these events with its original reason.
                             continue;
@@ -1220,13 +1216,11 @@ public sealed partial class Application
                     }
                 }
 
-                if (runner?.TryDeferApplicationExit(completeClose => CompleteDeferredExit(processedForms ?? [], completeClose)) == true)
+                if (!TryDeferExit(runners, processedForms))
                 {
-                    e?.Cancel = false;
-                    return;
+                    CompleteExit();
                 }
 
-                CompleteExit();
                 e?.Cancel = false;
             }
             finally
@@ -1236,19 +1230,50 @@ public sealed partial class Application
         }
     }
 
-    private static void CompleteDeferredExit(HashSet<Form> approvedForms, Action? completeClose)
+    private static bool TryDeferExit(List<WinFormsApplication>? runners, HashSet<Form>? approvedForms)
     {
-        lock (s_internalSyncObject)
+        if (runners is null)
         {
-            s_exiting = true;
-            try
+            return false;
+        }
+
+        // Register every participant before requesting stop on any STA.
+        int pending = 0;
+        runners.RemoveAll(runner => !runner.TryDeferApplicationExit(CompleteDeferredExit));
+        pending = runners.Count;
+        if (pending == 0)
+        {
+            return false;
+        }
+
+        s_exitDeferred = true;
+        foreach (WinFormsApplication runner in runners)
+        {
+            runner.RequestStop();
+        }
+
+        return true;
+
+        void CompleteDeferredExit()
+        {
+            lock (s_internalSyncObject)
             {
-                completeClose?.Invoke();
-                CompleteExit(approvedForms);
-            }
-            finally
-            {
-                s_exiting = false;
+                if (--pending == 0)
+                {
+                    try
+                    {
+                        CompleteExit(approvedForms ?? []);
+                    }
+                    finally
+                    {
+                        foreach (WinFormsApplication runner in runners)
+                        {
+                            runner.PostQuitForShutdown();
+                        }
+
+                        s_exitDeferred = false;
+                    }
+                }
             }
         }
     }

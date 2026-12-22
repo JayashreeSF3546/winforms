@@ -2,7 +2,9 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.ExceptionServices;
+using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -27,25 +29,20 @@ internal sealed class TemplateSmoke : IObserver<DiagnosticListener>, IObserver<K
     {
         try
         {
-            string scenario = args.Single();
+            string scenario = args[0];
             switch (scenario)
             {
                 case "services":
-                    string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                        "WinForms", Program.SettingsApplicationId);
-                    Check(!Directory.Exists(directory), "The settings test requires a newly generated application identity.");
-                    try
-                    {
-                        CheckUi(scenario);
-                    }
-                    finally
-                    {
-                        if (Directory.Exists(directory))
-                        {
-                            Directory.Delete(directory, recursive: true);
-                        }
-                    }
+                    CheckUi(scenario, CheckServices);
+                    break;
+                case "settings-write":
+                case "settings-read":
+                    int value = int.Parse(args[1], CultureInfo.InvariantCulture);
+                    CheckUi(scenario, host => CheckSettings(host, scenario == "settings-write", value, args[2]));
 
+                    break;
+                case "custom":
+                    CheckUi(scenario, CheckDisabledServices);
                     break;
                 case "designer":
                     using (Form1 form = new())
@@ -80,17 +77,44 @@ internal sealed class TemplateSmoke : IObserver<DiagnosticListener>, IObserver<K
             .OfType<Microsoft.Extensions.Logging.Debug.DebugLoggerProvider>().Count() == 1,
             "The WinForms logging helper must register one Debug provider.");
         _ = host.Services.GetRequiredService<WinFormsExceptionLogging>();
-        var settings = host.Services.GetRequiredService<IUserSettingsService<StartupPreferences>>();
+        _ = host.Services.GetRequiredService<IUserSettingsService<Dictionary<string, JsonElement>>>();
+    }
+
+    private static void CheckDisabledServices(IHost host)
+    {
+        Check(!host.Services.GetServices<ILoggerProvider>()
+            .OfType<Microsoft.Extensions.Logging.Debug.DebugLoggerProvider>().Any(),
+            "The disabled Debug logging provider was registered.");
+        Check(host.Services.GetService<WinFormsExceptionLogging>() is null
+            && host.Services.GetService<IUserSettingsService<Dictionary<string, JsonElement>>>() is null,
+            "A disabled service was registered.");
+    }
+
+    private static void CheckSettings(IHost host, bool write, int value, string applicationId)
+    {
+        var settings = host.Services.GetRequiredService<IUserSettingsService<Dictionary<string, JsonElement>>>();
         Task.Run(async () =>
         {
-            Check((await settings.LoadAsync()).UseCompactLayout, "Incorrect fresh preferences.");
-            UserSettingsCommit commit = await settings.SaveAsync(new StartupPreferences { UseCompactLayout = false });
-            await commit.NotificationCompletion;
-            Check(!(await settings.LoadAsync()).UseCompactLayout, "Settings round trip failed.");
+            const string Key = "test-value";
+            Dictionary<string, JsonElement> preferences = await settings.LoadAsync().ConfigureAwait(false);
+            if (write)
+            {
+                Check(preferences.Count == 0, "A new application must not see another application's settings.");
+                preferences[Key] = JsonSerializer.SerializeToElement(value);
+                UserSettingsCommit commit = await settings.SaveAsync(preferences).ConfigureAwait(false);
+                await commit.NotificationCompletion.ConfigureAwait(false);
+                Check(File.Exists(JsonUserSettingsOptions<Dictionary<string, JsonElement>>.GetSettingsPath(
+                    applicationId)), "Settings were not saved to the generated application's store.");
+            }
+            else
+            {
+                Check(preferences.TryGetValue(Key, out JsonElement stored) && stored.GetInt32() == value,
+                    "The app did not reload its own settings value.");
+            }
         }).GetAwaiter().GetResult();
     }
 
-    private static void CheckUi(string scenario)
+    private static void CheckUi(string scenario, Action<IHost>? checkHost = null)
     {
         using TemplateSmoke capture = new();
         bool dispatched = false;
@@ -109,15 +133,14 @@ internal sealed class TemplateSmoke : IObserver<DiagnosticListener>, IObserver<K
             try
             {
                 Check(form is Form1 && form.Text == "Form1", "The generated startup form was not shown.");
-                Check(Application.HighDpiMode == HighDpiMode.SystemAware
-                    && Application.DefaultFormRevealMode == FormRevealMode.Deferred
-                    && Application.DefaultVisualStylesMode == VisualStylesMode.Net11,
+                bool custom = scenario == "custom";
+                Check(Application.HighDpiMode == (custom ? HighDpiMode.PerMonitorV2 : HighDpiMode.SystemAware)
+                    && Application.ColorMode == (custom ? SystemColorMode.Dark : SystemColorMode.System)
+                    && Application.DefaultFormRevealMode == (custom ? FormRevealMode.Classic : FormRevealMode.Deferred)
+                    && Application.DefaultVisualStylesMode == (custom ? VisualStylesMode.Classic : VisualStylesMode.Net11),
                     "The fluent startup configuration was not applied.");
                 IHost host = capture._host ?? throw new InvalidOperationException("The generated host was not built.");
-                if (scenario == "services")
-                {
-                    CheckServices(host);
-                }
+                checkHost?.Invoke(host);
 
                 if (scenario == "host-stop")
                 {

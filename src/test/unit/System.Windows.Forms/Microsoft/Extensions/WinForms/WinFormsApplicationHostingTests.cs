@@ -207,6 +207,37 @@ public class WinFormsApplicationHostingTests
         });
     }
 
+    [Fact]
+    public void Run_UseHost_PreservesKeyedHostRegistration()
+    {
+        RunOnSta(() =>
+        {
+            const string HostKey = "secondary";
+            using IHost secondaryHost = new HostBuilder().Build();
+            RecordingService service = new();
+            IHostBuilder hostBuilder = new HostBuilder().ConfigureServices(services =>
+            {
+                services.AddKeyedSingleton<IHost>(HostKey, secondaryHost);
+                services.AddSingleton<IHostedService>(_ => service);
+            });
+            using Form form = new();
+            using WinFormsApplication application = WinFormsApplication.CreateBuilder()
+                .UseStartupForm(form)
+                .UseHost(hostBuilder)
+                .Build();
+
+            var host = Assert.IsType<WinFormsApplicationHost>(application.Host);
+            Assert.Same(host, host.Services.GetRequiredService<IHost>());
+            Assert.Same(secondaryHost, host.Services.GetRequiredKeyedService<IHost>(HostKey));
+            form.Shown += (_, _) => form.BeginInvoke(form.Close);
+
+            application.Run();
+
+            service.StartCount.Should().Be(1);
+            service.StopCount.Should().Be(1);
+        });
+    }
+
     [Theory]
     [InlineData(0, false, false)]
     [InlineData(1, true, false)]
@@ -825,11 +856,115 @@ public class WinFormsApplicationHostingTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public void Run_AsyncUiShutdown_PreservesApplicationExitDuringDeferredFormClose(bool cancelExit, bool componentManager)
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Run_AsyncUiShutdown_DefersApplicationExitFromAnotherThread(bool componentManager)
+    {
+        using AppContextSwitchScope scope = new("Switch.System.Windows.Forms.EnableMsoComponentManager", componentManager);
+        RunOnSta(() =>
+        {
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+            using CancellationTokenSource watchdog = new(TimeSpan.FromSeconds(10));
+            using Form form = new();
+            RecordingService service = new();
+            using WinFormsApplication application = WinFormsApplication.CreateBuilder()
+                .UseStartupForm(form)
+                .UseHost(new HostBuilder().ConfigureServices(services =>
+                    services.AddSingleton<IHostedService>(_ => service)))
+                .Build();
+            TaskCompletionSource cleanupEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            TaskCompletionSource releaseCleanup = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            List<(string Event, CloseReason Reason)> events = [];
+            Thread owner = Thread.CurrentThread;
+            Thread? closedOn = null;
+            Task? exitRequests = null;
+            bool veto = true;
+            form.FormClosing += (_, e) =>
+            {
+                events.Add(("closing", e.CloseReason));
+                e.Cancel = veto;
+            };
+            form.FormClosed += (_, e) =>
+            {
+                closedOn = Thread.CurrentThread;
+                events.Add(("closed", e.CloseReason));
+            };
+            form.Disposed += (_, _) => events.Add(("disposed", CloseReason.None));
+            form.Shown += (_, _) => form.BeginInvoke(() =>
+            {
+                application.RegisterUiShutdown(async () =>
+                {
+                    Thread.CurrentThread.Should().BeSameAs(owner);
+                    cleanupEntered.SetResult();
+                    await releaseCleanup.Task.WaitAsync(watchdog.Token);
+                    Application.MessageLoop.Should().BeTrue();
+                    form.IsDisposed.Should().BeFalse();
+                    service.StopCount.Should().Be(0);
+                    service.DisposeCount.Should().Be(0);
+                    events.Add(("cleanup", CloseReason.None));
+                });
+
+                exitRequests = Task.Run(async () =>
+                {
+                    try
+                    {
+                        CancelEventArgs exit = new();
+                        Application.Exit(exit);
+                        exit.Cancel.Should().BeTrue();
+                        cleanupEntered.Task.IsCompleted.Should().BeFalse();
+                        events.Should().Equal(("closing", CloseReason.ApplicationExitCall));
+                        events.Clear();
+                        veto = false;
+
+                        Application.Exit(exit);
+                        exit.Cancel.Should().BeFalse();
+                        await cleanupEntered.Task.WaitAsync(watchdog.Token);
+                        Application.Exit();
+                        await form.InvokeAsync(() =>
+                        {
+                            events.Should().Equal(("closing", CloseReason.ApplicationExitCall));
+                            application.UiCompletion.IsCompleted.Should().BeFalse();
+                        }, watchdog.Token);
+                    }
+                    finally
+                    {
+                        releaseCleanup.TrySetResult();
+                    }
+                }, watchdog.Token);
+            });
+
+            try
+            {
+                application.Run(watchdog.Token);
+            }
+            finally
+            {
+                exitRequests?.GetAwaiter().GetResult();
+            }
+
+            events.Should().Equal(
+                ("closing", CloseReason.ApplicationExitCall),
+                ("cleanup", CloseReason.None),
+                ("closed", CloseReason.ApplicationExitCall),
+                ("disposed", CloseReason.None));
+            closedOn.Should().BeSameAs(owner);
+            service.StartCount.Should().Be(1);
+            service.StopCount.Should().Be(1);
+            service.DisposeCount.Should().Be(1);
+        });
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, true)]
+    public void Run_AsyncUiShutdown_PreservesApplicationExitDuringDeferredFormClose(
+        bool cancelExit, bool componentManager, bool offOwner)
     {
         using AppContextSwitchScope scope = new("Switch.System.Windows.Forms.EnableMsoComponentManager", componentManager);
         using ManualResetEventSlim secondReady = new();
@@ -888,16 +1023,28 @@ public class WinFormsApplicationHostingTests
                     {
                         cleanupCount++;
                         await Task.Yield();
-                        CancelEventArgs exit = new();
-                        Application.Exit(exit);
-                        exit.Cancel.Should().Be(cancelExit);
-                        if (!cancelExit)
+                        if (offOwner)
                         {
-                            Application.Exit();
+                            await Task.Run(Exit, watchdog.Token);
+                        }
+                        else
+                        {
+                            Exit();
                         }
 
                         form.IsDisposed.Should().BeFalse();
                         secondExited.IsSet.Should().BeFalse();
+
+                        void Exit()
+                        {
+                            CancelEventArgs exit = new();
+                            Application.Exit(exit);
+                            exit.Cancel.Should().Be(cancelExit);
+                            if (!cancelExit)
+                            {
+                                Application.Exit();
+                            }
+                        }
                     });
                     form.Close();
                 });

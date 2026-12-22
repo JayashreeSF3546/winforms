@@ -54,6 +54,7 @@ public sealed partial class Application
 
         private ThreadWindows? _threadWindows;
         private int _disposed;
+        private volatile WinFormsApplication? _applicationRunner;
 
         // Debug helper variable
 #if DEBUG
@@ -92,9 +93,27 @@ public sealed partial class Application
 
         public ApplicationContext? ApplicationContext { get; private set; }
 
-        internal WinFormsApplication? ApplicationRunner { get; set; }
+        internal WinFormsApplication? ApplicationRunner
+        {
+            get => _applicationRunner;
+            set => _applicationRunner = value;
+        }
 
         internal static WinFormsApplication? CurrentApplicationRunner => t_currentThreadContext?.ApplicationRunner;
+
+        internal static List<WinFormsApplication>? GetApplicationRunners()
+        {
+            List<WinFormsApplication>? runners = null;
+            foreach ((_, ThreadContext context) in s_contextHash)
+            {
+                if (context.ApplicationRunner is { } runner)
+                {
+                    (runners ??= []).Add(runner);
+                }
+            }
+
+            return runners;
+        }
 
         public virtual void EnsureReadyForIdle() { }
 

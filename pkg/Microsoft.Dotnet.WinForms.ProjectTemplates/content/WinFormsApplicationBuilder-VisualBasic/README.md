@@ -37,13 +37,13 @@ codes are application choices, not additional template behavior.
 
 ## User settings
 
-The parameterless registration uses the stable application identity `WinFormsApplication`, schema
-version `1`, and an empty dictionary-backed JSON settings object. Registration creates no directory
+The template generates a unique `SettingsApplicationId` for each new project and registers schema
+version `1` with an empty dictionary-backed JSON settings object. Registration creates no directory
 or file and does not load, apply, or save preferences. Resolve
 `IUserSettingsService(Of Dictionary(Of String, JsonElement))` in the composition root when
 implementing explicit asynchronous user commands. Applications needing strongly typed settings can
 use the generic overload with their own model, JSON metadata, identity, schema, and defaults. Keep
-the settings service host-owned.
+the settings service host-owned. The default VB registration uses reflection-based JSON metadata.
 
 Store data is under `%LOCALAPPDATA%\WinForms\<SettingsApplicationId>`, unless deliberately configured
 otherwise. Keep the generated `SettingsApplicationId` literal stable across project renames,

@@ -44,13 +44,13 @@ $artifacts = Join-Path $env:TEMP 'WinForms14967Artifacts'
 ```
 
 The script requires Windows, PowerShell 7, an interactive desktop, the matching SDK/Core/Desktop
-runtime train, and packed prototype dependencies. Defaults use the same explicit Core version as
-`PrototypeConsumer.props`; override `-PrototypeCoreVersion` when updating that train. Use
+runtime train, and packed prototype dependencies. The lifecycle gate uses the checkout's Core
+reference-pack version from `eng/Version.Details.props`; `-PrototypeCoreVersion` overrides it. Use
 `-OutputRoot` for a writable evidence directory and `-DotNet` for a different matching SDK.
 Every subprocess is bounded; hung processes started by the harness are stopped by their own PID.
 Do not interact with its automatically opened windows.
 
-- Creation covers C#/VB and names containing spaces/punctuation, exact file manifests, framework
+- Creation covers C#/VB default and custom options, names containing spaces/punctuation, exact file manifests, framework
   rejection, unique settings IDs, unchanged classic payloads, and Hybrid exclusion.
 - Package lifecycle checks update availability without applying a remote update, replaces the
   exact same local version by uninstalling/reinstalling, and uninstalls in `finally`. It verifies stable discovery,
@@ -61,11 +61,15 @@ Do not interact with its automatically opened windows.
   since advisory lookups would otherwise make them network-dependent.
 - All four generated projects build and run with their actual entry points. Native C#/VB
   fixtures cover settings/logging/exception services, parameterless construction,
-  UI-origin stop, and host-origin stop, without modifying template payloads.
+  UI-origin stop, and host-origin stop, without modifying template payloads. The settings
+  isolation check writes different values to two generated apps under the same Windows account,
+  then relaunches both apps and verifies that each reads back its own value. The custom fixtures
+  verify the selected appearance/DPI modes and the absence of the disabled services.
 - C#/VB publish as framework-dependent and self-contained for `win-x64`, `win-x86`, and
   `win-arm64` by default. Apphost/runtime PE machine types, published manifests/runtime files,
   and unchanged generated source are
-  checked. Only the native OS architecture executes; other architecture runs are explicitly
+  checked. Custom-option apps publish and run on the native architecture. Only the native OS
+  architecture executes; other architecture runs are explicitly
   **NotRun**, never counted as passes. `-RuntimeIdentifiers win-x64` selects a smaller local matrix
   on x64; the selected list must include the native architecture.
 - Executed publishes must display the real `Form1` main window, accept normal close,

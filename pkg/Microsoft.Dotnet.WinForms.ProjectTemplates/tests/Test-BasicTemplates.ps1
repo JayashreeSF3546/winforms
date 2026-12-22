@@ -35,6 +35,16 @@ function Assert-Condition {
     }
 }
 
+function Get-SettingsIdentity {
+    param([string] $Program)
+    $match = [regex]::Match($Program, 'SettingsApplicationId\s*(?:As String\s*)?=\s*"(WinFormsApp\.([0-9a-fA-F-]{36}))"')
+    $guid = [Guid]::Empty
+    Assert-Condition ([Guid]::TryParseExact($match.Groups[2].Value, 'D', [ref]$guid) -and
+        $guid -ne [Guid]'9e5e07e6-0d1b-4661-9395-454a2335f647') `
+        'The application must have a generated settings-ID literal.'
+    return $match.Groups[1].Value
+}
+
 # Verify the packed artifact, including preservation of all existing template payloads.
 $archive = [IO.Compression.ZipFile]::OpenRead($TemplatePackage)
 try {
@@ -82,6 +92,7 @@ finally {
 
 $installed = $false
 $generatedProjects = [Collections.Generic.List[string]]::new()
+$settingsIds = [Collections.Generic.List[string]]::new()
 try {
     Invoke-DotNet -Arguments (@('new', 'install', $TemplatePackage) + $hiveArguments)
     $installed = $true
@@ -101,17 +112,23 @@ try {
     Write-Output 'PASS Hybrid scaffold package exclusion and discovery gates'
     $identities = [Collections.Generic.HashSet[string]]::new()
     foreach ($case in @(
-        @{ Language = 'C#'; Extension = 'cs'; Name = 'BasicCSharp' },
-        @{ Language = 'VB'; Extension = 'vb'; Name = 'BasicVisualBasic' },
-        @{ Language = 'C#'; Extension = 'cs'; Name = 'CSharp App.1' },
-        @{ Language = 'VB'; Extension = 'vb'; Name = 'VB App.1' }
+        @{ Language = 'C#'; Extension = 'cs'; Name = 'BasicCSharp'; Custom = $false },
+        @{ Language = 'VB'; Extension = 'vb'; Name = 'BasicVisualBasic'; Custom = $false },
+        @{ Language = 'C#'; Extension = 'cs'; Name = 'CSharp App.1'; Custom = $true },
+        @{ Language = 'VB'; Extension = 'vb'; Name = 'VB App.1'; Custom = $true }
     )) {
         $destination = Join-Path $output $case.Name
+        $options = @()
+        if ($case.Custom) {
+            $options = @('--UseUserSettings', 'false', '--UseExceptionService', 'false', '--UseLogging', 'false',
+                '--DarkMode', 'SystemColorMode.Dark', '--HighDpi', 'HighDpiMode.PerMonitorV2',
+                '--FormReveal', 'FormRevealMode.Classic', '--VisualStyles', 'VisualStylesMode.Classic')
+        }
         Invoke-DotNet -Arguments (@('new', 'winforms-builder', '--language', $case.Language,
-            '--name', $case.Name, '--output', $destination, '--no-restore', '--no-update-check') + $hiveArguments)
+            '--name', $case.Name, '--output', $destination, '--no-restore', '--no-update-check') + $options + $hiveArguments)
         $extension = $case.Extension
         $expected = @("$($case.Name).${extension}proj", "Program.$extension", "Form1.$extension",
-            "Form1.Designer.$extension", "StartupPreferences.$extension", 'README.md')
+            "Form1.Designer.$extension", 'global.json', 'README.md')
         $actual = @(Get-ChildItem $destination -Recurse -File | ForEach-Object {
             [IO.Path]::GetRelativePath($destination, $_.FullName)
         })
@@ -125,15 +142,26 @@ try {
         $hosting = $project.SelectSingleNode("//PackageReference[@Include='Microsoft.Extensions.WinForms.Hosting']")
         Assert-Condition ($hosting.Version -eq '12.0.0-dev') 'Expected the explicitly pinned prototype hosting version.'
         $program = Get-Content (Join-Path $destination "Program.$extension") -Raw
-        Assert-Condition ($program -match 'AddWinFormsUserSettingsService' -and
-            $program -match 'AddWinFormsExceptionService' -and
-            $program -match 'UseWinFormsLogging' -and
-            $program -match 'UseStartupForm') 'Missing the basic startup sample APIs.'
+        Assert-Condition ($program -match 'UseStartupForm') 'Missing the startup form registration.'
         Assert-Condition ($program -notmatch 'UseApplicationContext|AddOptions|ConfigureWinFormsConfiguration') `
             'The minimal template must not add options or configuration examples.'
-        $identity = [regex]::Match($program, 'WinFormsApp\.[0-9a-fA-F-]{36}').Value
-        Assert-Condition ($identity.Length -gt 0 -and $identities.Add($identity)) `
-            'Each generated application must have a distinct, stable settings-ID literal.'
+        if ($case.Custom) {
+            Assert-Condition ($program -notmatch 'SettingsApplicationId|SettingsJsonContext|System\.Text\.Json|AddWinFormsUserSettingsService|AddWinFormsExceptionService|UseWinFormsLogging') `
+                'Disabled services must not emit settings, exception, or logging registration code.'
+            foreach ($value in @('SystemColorMode.Dark', 'HighDpiMode.PerMonitorV2',
+                'FormRevealMode.Classic', 'VisualStylesMode.Classic')) {
+                Assert-Condition ($program.Contains($value)) "Missing custom startup option: $value"
+            }
+        }
+        else {
+            Assert-Condition ($program -match 'AddWinFormsUserSettingsService' -and
+                $program -match 'AddWinFormsExceptionService' -and $program -match 'UseWinFormsLogging') `
+                'Missing default service registration.'
+            $identity = Get-SettingsIdentity $program
+            Assert-Condition ($identities.Add($identity)) `
+                'Each generated application must have a distinct, stable settings-ID literal.'
+            $settingsIds.Add($identity)
+        }
         if ($case.Language -eq 'VB') {
             Assert-Condition ($project.SelectSingleNode('/Project/PropertyGroup/StartupObject').InnerText -eq 'Sub Main') `
                 'VB must use explicit Main startup, independently of the host.'
@@ -145,6 +173,13 @@ try {
         Write-Output "PASS creation and manifest: $($case.Language), $($case.Name)"
         $generatedProjects.Add((Join-Path $destination "$($case.Name).${extension}proj"))
     }
+
+    $sameName = Join-Path $output 'same-name'
+    Invoke-DotNet -Arguments (@('new', 'winforms-builder', '--language', 'C#',
+        '--name', 'BasicCSharp', '--output', $sameName, '--no-restore', '--no-update-check') + $hiveArguments)
+    $identity = Get-SettingsIdentity (Get-Content (Join-Path $sameName 'Program.cs') -Raw)
+    Assert-Condition ($identities.Add($identity)) 'Generating the same project name again must produce a new settings ID.'
+    Write-Output 'PASS same-name settings identity isolation'
 
     $rejected = & $DotNet new winforms-builder --framework net10.0 --no-restore `
         --output (Join-Path $output 'unsupported') @hiveArguments 2>&1
@@ -183,7 +218,7 @@ finally {
     }
 }
 if ($ResultPath) {
-    @{ Output = $output; Projects = $generatedProjects.ToArray() } |
+    @{ Output = $output; Projects = $generatedProjects.ToArray(); SettingsIds = $settingsIds.ToArray() } |
         ConvertTo-Json -Depth 3 | Set-Content -LiteralPath $ResultPath -Encoding utf8
 }
 Write-Output "PASS basic-template checks. Generated projects retained at $output"

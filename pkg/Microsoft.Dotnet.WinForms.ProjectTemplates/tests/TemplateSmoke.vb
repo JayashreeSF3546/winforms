@@ -4,9 +4,11 @@
 Imports System
 Imports System.Collections.Generic
 Imports System.Diagnostics
+Imports System.Globalization
 Imports System.IO
 Imports System.Linq
 Imports System.Runtime.ExceptionServices
+Imports System.Text.Json
 Imports System.Threading.Tasks
 Imports Microsoft.Extensions.DependencyInjection
 Imports Microsoft.Extensions.Hosting
@@ -30,20 +32,15 @@ Friend NotInheritable Class TemplateSmoke
     <STAThread>
     Public Shared Function Main(args As String()) As Integer
         Try
-            Dim scenario As String = args.Single()
+            Dim scenario As String = args(0)
             Select Case scenario
                 Case "services"
-                    Dim directoryPath As String = Path.Combine(
-                        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                        "WinForms", Program.SettingsApplicationId)
-                    Check(Not Directory.Exists(directoryPath), "The settings test requires a newly generated application identity.")
-                    Try
-                        CheckUi(scenario)
-                    Finally
-                        If Directory.Exists(directoryPath) Then
-                            Directory.Delete(directoryPath, recursive:=True)
-                        End If
-                    End Try
+                    CheckUi(scenario, AddressOf CheckServices)
+                Case "settings-write", "settings-read"
+                    Dim value As Integer = Integer.Parse(args(1), CultureInfo.InvariantCulture)
+                    CheckUi(scenario, Sub(host) CheckSettings(host, scenario = "settings-write", value, args(2)))
+                Case "custom"
+                    CheckUi(scenario, AddressOf CheckDisabledServices)
                 Case "designer"
                     Using form As New Form1()
                         Check(Not form.IsHandleCreated AndAlso form.Text = "Form1", "Parameterless construction must be UI-only.")
@@ -69,18 +66,40 @@ Friend NotInheritable Class TemplateSmoke
             OfType(Of Microsoft.Extensions.Logging.Debug.DebugLoggerProvider)().Count() = 1,
             "The WinForms logging helper must register one Debug provider.")
         host.Services.GetRequiredService(Of WinFormsExceptionLogging)()
-        Dim settings = host.Services.GetRequiredService(Of IUserSettingsService(Of StartupPreferences))()
+        host.Services.GetRequiredService(Of IUserSettingsService(Of Dictionary(Of String, JsonElement)))()
+    End Sub
+
+    Private Shared Sub CheckDisabledServices(host As IHost)
+        Check(Not host.Services.GetServices(Of ILoggerProvider)().
+            OfType(Of Microsoft.Extensions.Logging.Debug.DebugLoggerProvider)().Any(),
+            "The disabled Debug logging provider was registered.")
+        Check(host.Services.GetService(Of WinFormsExceptionLogging)() Is Nothing AndAlso
+              host.Services.GetService(Of IUserSettingsService(Of Dictionary(Of String, JsonElement)))() Is Nothing,
+              "A disabled service was registered.")
+    End Sub
+
+    Private Shared Sub CheckSettings(host As IHost, write As Boolean, value As Integer, applicationId As String)
+        Dim settings = host.Services.GetRequiredService(Of IUserSettingsService(Of Dictionary(Of String, JsonElement)))()
         Task.Run(
             Async Function()
-                Check((Await settings.LoadAsync()).UseCompactLayout, "Incorrect fresh preferences.")
-                Dim commit As UserSettingsCommit = Await settings.SaveAsync(
-                    New StartupPreferences With {.UseCompactLayout = False})
-                Await commit.NotificationCompletion
-                Check(Not (Await settings.LoadAsync()).UseCompactLayout, "Settings round trip failed.")
+                Const Key As String = "test-value"
+                Dim preferences As Dictionary(Of String, JsonElement) = Await settings.LoadAsync().ConfigureAwait(False)
+                If write Then
+                    Check(preferences.Count = 0, "A new application must not see another application's settings.")
+                    preferences(Key) = JsonSerializer.SerializeToElement(value)
+                    Dim commit As UserSettingsCommit = Await settings.SaveAsync(preferences).ConfigureAwait(False)
+                    Await commit.NotificationCompletion.ConfigureAwait(False)
+                    Check(File.Exists(JsonUserSettingsOptions(Of Dictionary(Of String, JsonElement)).GetSettingsPath(
+                        applicationId)), "Settings were not saved to the generated application's store.")
+                Else
+                    Dim stored As JsonElement
+                    Check(preferences.TryGetValue(Key, stored) AndAlso stored.GetInt32() = value,
+                          "The app did not reload its own settings value.")
+                End If
             End Function).GetAwaiter().GetResult()
     End Sub
 
-    Private Shared Sub CheckUi(scenario As String)
+    Private Shared Sub CheckUi(scenario As String, Optional checkHost As Action(Of IHost) = Nothing)
         Using capture As New TemplateSmoke()
             Dim dispatched As Boolean = False
             Dim disposed As Boolean = False
@@ -96,15 +115,15 @@ Friend NotInheritable Class TemplateSmoke
                     AddHandler form.Disposed, Sub(disposedSender, disposedArguments) disposed = True
                     Try
                         Check(TypeOf form Is Form1 AndAlso form.Text = "Form1", "The generated startup form was not shown.")
-                        Check(Application.HighDpiMode = HighDpiMode.SystemAware AndAlso
-                              Application.DefaultFormRevealMode = FormRevealMode.Deferred AndAlso
-                              Application.DefaultVisualStylesMode = VisualStylesMode.Net11,
+                        Dim custom As Boolean = scenario = "custom"
+                        Check(Application.HighDpiMode = If(custom, HighDpiMode.PerMonitorV2, HighDpiMode.SystemAware) AndAlso
+                              Application.ColorMode = If(custom, SystemColorMode.Dark, SystemColorMode.System) AndAlso
+                              Application.DefaultFormRevealMode = If(custom, FormRevealMode.Classic, FormRevealMode.Deferred) AndAlso
+                              Application.DefaultVisualStylesMode = If(custom, VisualStylesMode.Classic, VisualStylesMode.Net11),
                               "The fluent startup configuration was not applied.")
                         Dim host As IHost = capture._host
                         Check(host IsNot Nothing, "The generated host was not built.")
-                        If scenario = "services" Then
-                            CheckServices(host)
-                        End If
+                        checkHost?.Invoke(host)
 
                         If scenario = "host-stop" Then
                             host.Services.GetRequiredService(Of IHostApplicationLifetime)().StopApplication()

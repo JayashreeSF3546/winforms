@@ -8,7 +8,7 @@ param(
     [string] $PrototypeWinFormsDirectory,
     [string] $DotNet,
     [string] $OutputRoot = (Join-Path ([IO.Path]::GetTempPath()) 'WinFormsTemplateLifecycle'),
-    [string] $PrototypeCoreVersion = '12.0.0-alpha.1.26551.101',
+    [string] $PrototypeCoreVersion,
     [ValidateSet('win-x64', 'win-x86', 'win-arm64')]
     [string[]] $RuntimeIdentifiers = @('win-x64', 'win-x86', 'win-arm64'),
     [ValidateRange(1, 1800)]
@@ -21,6 +21,10 @@ if (-not $IsWindows) {
     throw 'Template lifecycle validation requires Windows and an interactive desktop.'
 }
 $repository = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..'))
+if (-not $PrototypeCoreVersion) {
+    [xml] $versions = Get-Content -LiteralPath (Join-Path $repository 'eng\Version.Details.props') -Raw
+    $PrototypeCoreVersion = $versions.SelectSingleNode('/Project/PropertyGroup/MicrosoftNETCoreAppRefPackageVersion').InnerText
+}
 if (-not $DotNet) {
     $DotNet = Join-Path $repository '.dotnet\dotnet.exe'
 }
@@ -227,7 +231,7 @@ try {
             Assert-SourceUnchanged $directory $before
         }
     }
-    foreach ($project in $projects[0..1]) {
+    foreach ($project in $projects) {
         $name = [IO.Path]::GetFileNameWithoutExtension($project)
         $directory = Split-Path $project
         $before = Get-SourceSnapshot $directory
@@ -236,14 +240,49 @@ try {
             $null = Invoke-CheckedProcess $DotNet (@('build', $project, '--no-restore', '-p:TemplateSmoke=true',
                 "-p:OutputPath=$fixture") + $common) "$name-fixture-build"
         }
-        foreach ($scenario in @('services', 'designer', 'ui', 'host-stop')) {
+        $scenarios = if ($project -in $projects[0..1]) { @('services', 'designer', 'ui', 'host-stop') } else { @('custom') }
+        foreach ($scenario in $scenarios) {
             Invoke-Case "$name-$scenario" {
                 $result = Invoke-CheckedProcess (Join-Path $fixture "$name.exe") @($scenario) "$name-$scenario"
                 Assert-Condition ($result.Errors.Length -eq 0 -and $result.Text -match "PASS (C#|VB): $scenario") `
                     "Fixture did not report the expected scenario: $name-$scenario"
             }
         }
-        foreach ($rid in $RuntimeIdentifiers) {
+    }
+
+    Invoke-Case 'generated-settings-isolation' {
+        $settingsRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'WinForms'
+        $stores = @($generated.SettingsIds[0..1] | ForEach-Object {
+            $path = Join-Path $settingsRoot $_
+            Assert-Condition (-not (Test-Path -LiteralPath $path)) "The settings test requires a fresh store: $path"
+            $path
+        })
+        try {
+            foreach ($operation in @('settings-write', 'settings-read')) {
+                for ($i = 0; $i -lt 2; $i++) {
+                    $name = [IO.Path]::GetFileNameWithoutExtension($projects[$i])
+                    $application = Join-Path $output "fixtures\$name\$name.exe"
+                    $result = Invoke-CheckedProcess $application @($operation, [string]($i + 1), $generated.SettingsIds[$i]) "$name-$operation"
+                    Assert-Condition ($result.Errors.Length -eq 0 -and $result.Text -match "PASS (C#|VB): $operation") `
+                        "Fixture did not report the expected scenario: $name-$operation"
+                }
+            }
+        }
+        finally {
+            foreach ($store in $stores) {
+                if (Test-Path -LiteralPath $store) {
+                    [IO.Directory]::Delete($store, $true)
+                }
+            }
+        }
+    }
+
+    foreach ($project in $projects) {
+        $name = [IO.Path]::GetFileNameWithoutExtension($project)
+        $directory = Split-Path $project
+        $before = Get-SourceSnapshot $directory
+        $publishRids = if ($project -in $projects[0..1]) { $RuntimeIdentifiers } else { @($nativeRid) }
+        foreach ($rid in $publishRids) {
             foreach ($mode in @('fdd', 'scd')) {
                 $contained = if ($mode -eq 'scd') { 'true' } else { 'false' }
                 $publish = Join-Path $output "publish\$name\$rid\$mode"

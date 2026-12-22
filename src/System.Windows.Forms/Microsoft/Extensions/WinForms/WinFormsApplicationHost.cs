@@ -40,7 +40,8 @@ internal sealed class WinFormsApplicationHost : IHost
         StartupCancellation startupCancellation = new();
         builder.ConfigureServices((_, services) =>
         {
-            ServiceDescriptor? descriptor = services.SingleOrDefault(service => service.ServiceType == typeof(IHost));
+            ServiceDescriptor? descriptor = services.SingleOrDefault(
+                service => service.ServiceType == typeof(IHost) && !service.IsKeyedService);
             if (descriptor is not { Lifetime: ServiceLifetime.Singleton, ImplementationFactory: { } factory })
             {
                 throw new InvalidOperationException(SR.WinFormsApplication_UnsupportedHostBuilder);
