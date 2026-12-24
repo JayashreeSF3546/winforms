@@ -2,7 +2,9 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.ComponentModel;
+using System.Drawing;
 using System.Runtime.InteropServices;
+using Windows.Win32.Graphics.Dwm;
 using Windows.Win32.UI.Controls.Dialogs;
 
 namespace System.Windows.Forms;
@@ -153,6 +155,64 @@ public class ColorDialog : CommonDialog
     }
 
     private void ResetColor() => Color = Color.Black;
+
+    protected override IntPtr HookProc(IntPtr hWnd, int msg, IntPtr wparam, IntPtr lparam)
+    {
+        if (!Application.IsDarkModeEnabled)
+        {
+            return base.HookProc(hWnd, msg, wparam, lparam);
+        }
+
+        switch (msg)
+        {
+            case (int)PInvokeCore.WM_INITDIALOG:
+                HWND dialogHandle = (HWND)hWnd;
+                ApplyDarkModeTheme(dialogHandle);
+                PInvokeCore.EnumChildWindows(dialogHandle, ApplyDarkModeThemeToChild);
+                break;
+            case (int)PInvokeCore.WM_CTLCOLORDLG:
+            case (int)PInvokeCore.WM_CTLCOLORBTN:
+            case (int)PInvokeCore.WM_CTLCOLORSTATIC:
+                return SetDarkModeColors((HDC)(nint)wparam, SystemColors.Control);
+            case (int)PInvokeCore.WM_CTLCOLOREDIT:
+            case (int)PInvokeCore.WM_CTLCOLORLISTBOX:
+                return SetDarkModeColors((HDC)(nint)wparam, SystemColors.Window);
+        }
+
+        return base.HookProc(hWnd, msg, wparam, lparam);
+    }
+
+    private static IntPtr SetDarkModeColors(HDC hdc, Color backgroundColor)
+    {
+        PInvokeCore.SetBkColor(hdc, (COLORREF)(uint)ColorTranslator.ToWin32(backgroundColor));
+        PInvokeCore.SetTextColor(hdc, (COLORREF)(uint)ColorTranslator.ToWin32(SystemColors.ControlText));
+        return (IntPtr)PInvokeCore.GetSysColorBrush(backgroundColor);
+    }
+
+    private static unsafe void ApplyDarkModeTheme(HWND hwnd)
+    {
+        _ = PInvoke.SetWindowTheme(
+            hwnd: hwnd,
+            pszSubAppName: $"{Control.DarkModeIdentifier}_{Control.ExplorerThemeIdentifier}",
+            pszSubIdList: null);
+
+        BOOL isDarkModeEnabled = true;
+        PInvoke.DwmSetWindowAttribute(
+            hwnd,
+            DWMWINDOWATTRIBUTE.DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &isDarkModeEnabled,
+            (uint)sizeof(BOOL));
+    }
+
+    private static BOOL ApplyDarkModeThemeToChild(HWND hwnd)
+    {
+        _ = PInvoke.SetWindowTheme(
+            hwnd: hwnd,
+            pszSubAppName: $"{Control.DarkModeIdentifier}_{Control.ExplorerThemeIdentifier}",
+            pszSubIdList: null);
+
+        return true;
+    }
 
     protected override unsafe bool RunDialog(IntPtr hwndOwner)
     {
