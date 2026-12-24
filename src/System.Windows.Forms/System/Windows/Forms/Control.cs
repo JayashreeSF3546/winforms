@@ -8801,9 +8801,7 @@ public unsafe partial class Control :
     ///  <para>
     ///   The cascade reaches parented controls only. A control created before it is parented can
     ///   miss a transition and should query <see cref="Application.SystemVisualSettings"/> when
-    ///   it creates a handle or is parented. Each control captures its children when the cascade
-    ///   reaches it: children added after that point are not notified, and children removed or
-    ///   disposed before the cascade reaches them are skipped.
+    ///   it creates a handle or is parented.
     ///  </para>
     ///  <para>
     ///   A High Contrast transition also routes each changed effective
@@ -8827,18 +8825,11 @@ public unsafe partial class Control :
             Invalidate();
         }
 
-        if (ChildControls is { Count: > 0 } children)
+        if (ChildControls is { } children)
         {
-            // Snapshot the children because handlers can add, remove, or dispose controls during the cascade.
-            Control[] controlSnapshot = new Control[children.Count];
-            children.CopyTo(controlSnapshot, 0);
-
-            foreach (Control child in controlSnapshot)
+            for (int i = 0; i < children.Count; i++)
             {
-                if (child.ParentInternal == this)
-                {
-                    child.OnSystemVisualSettingsChanged(e);
-                }
+                children[i].OnSystemVisualSettingsChanged(e);
             }
         }
 
@@ -10496,7 +10487,7 @@ public unsafe partial class Control :
         // positions of all controls. Therefore, we should resume(false).
         using (new LayoutTransaction(this, this, PropertyNames.Bounds, false))
         {
-            ScaleControl(includedFactor, excludedFactor);
+            ScaleControl(includedFactor, excludedFactor, forDpiLayout);
 
             // Certain controls like 'PropertyGrid' does special scaling. Differing scaling to their own methods.
             if (!_doNotScaleChildren)
@@ -10613,11 +10604,21 @@ public unsafe partial class Control :
     ///  The requestingControl property indicates which control has requested
     ///  the scaling function.
     /// </summary>
-    internal void ScaleControl(SizeF includedFactor, SizeF excludedFactor)
+    internal void ScaleControl(SizeF includedFactor, SizeF excludedFactor, bool forDpiLayout = false)
     {
+        bool wasDpiLayoutScaling = GetExtendedState(ExtendedStates.DpiLayoutScaling);
         try
         {
             ScalingInProgress = true;
+            SetExtendedState(ExtendedStates.DpiLayoutScaling, forDpiLayout);
+
+            if (!forDpiLayout
+                && !includedFactor.IsEmpty
+                && ParentInternal is not null
+                && DefaultLayout.GetAnchorInfo(this) is { IsDpiScalingPending: true })
+            {
+                DefaultLayout.ScaleAnchorInfo(this, includedFactor);
+            }
 
             BoundsSpecified includedSpecified = BoundsSpecified.None;
             BoundsSpecified excludedSpecified = BoundsSpecified.None;
@@ -10649,6 +10650,7 @@ public unsafe partial class Control :
         }
         finally
         {
+            SetExtendedState(ExtendedStates.DpiLayoutScaling, wasDpiLayoutScaling);
             ScalingInProgress = false;
         }
     }
@@ -10745,7 +10747,11 @@ public unsafe partial class Control :
             && (parent.LayoutEngine == DefaultLayout.Instance))
         {
             // We need to scale AnchorInfo to update distances to container edges
-            DefaultLayout.ScaleAnchorInfo(this, factor);
+            DefaultLayout.ScaleAnchorInfo(
+                this,
+                factor,
+                deferScaling: GetExtendedState(ExtendedStates.DpiLayoutScaling)
+                    && (parent.RequiredScaling & BoundsSpecified.Size) != BoundsSpecified.None);
         }
 
         // Set in the scaled bounds as constrained by the newly scaled min/max size.
