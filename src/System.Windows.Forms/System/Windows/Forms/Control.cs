@@ -8854,7 +8854,6 @@ public unsafe partial class Control :
                 {
                     child.OnSystemVisualSettingsChanged(e);
                 }
-
             }
         }
 
