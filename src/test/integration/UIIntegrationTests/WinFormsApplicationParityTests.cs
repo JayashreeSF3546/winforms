@@ -115,6 +115,8 @@ public sealed partial class WinFormsApplicationParityTests(ITestOutputHelper out
     [InlineData("VisualBasic", "ipc-failure", "HandlerFailed")]
     [InlineData("CSharp", "ipc-notready", "NotReady")]
     [InlineData("VisualBasic", "ipc-notready", "NotReady")]
+    [InlineData("CSharp", "ipc-starting", "NotReady")]
+    [InlineData("VisualBasic", "ipc-starting", "NotReady")]
     public async Task SameExecutable_ReportsActualDeliveryOutcome(string language, string scenario, string result)
     {
         RequireSupportedIdentity();
@@ -125,7 +127,7 @@ public sealed partial class WinFormsApplicationParityTests(ITestOutputHelper out
         {
             Assert.Equal("READY", await primary.StandardOutput.ReadLineAsync(TestContext.Current.CancellationToken)
                 .AsTask().WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
-            using Process secondary = Start(language, "ipc-secondary", [id, .. s_tokens]);
+            using Process secondary = Start(language, "ipc-startup-secondary", [id, .. s_tokens]);
             Evidence secondaryEvidence = await CompleteAsync(secondary);
             Assert.Equal([result], secondaryEvidence.Events);
             // Release only after the acknowledgement: stopping within the handler can mean Unknown.
@@ -135,9 +137,16 @@ public sealed partial class WinFormsApplicationParityTests(ITestOutputHelper out
             {
                 Assert.Equal(["Primary"], primaryEvidence.Events);
             }
+            else if (scenario == "ipc-starting")
+            {
+                AssertOrdered(primaryEvidence.Events, "host-build", "Primary", "host-start", "starting", "host-stop");
+                Assert.DoesNotContain("splash", primaryEvidence.Events);
+                Assert.DoesNotContain("activate", primaryEvidence.Events);
+            }
             else
             {
-                Assert.Equal(["Primary", "next", "immutable"], primaryEvidence.Events);
+                AssertOrdered(primaryEvidence.Events, "host-build", "Primary", "host-start", "starting",
+                    "splash", "activate", "shown", "next", "immutable", "host-stop");
                 Assert.Equal(s_tokens, primaryEvidence.Arguments);
             }
         }
