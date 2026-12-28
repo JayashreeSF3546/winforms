@@ -2044,9 +2044,11 @@ public class ContainerControl : ScrollableControl, IContainerControl
             }
         }
 
+        HashSet<Control> scalingParents = [];
+
         // Check the requesting container's opt-out before intermediate parents, and only if there is work to do.
         return parent == this
-            && child.HasDpiLayoutScalingWork(autoSizeOnly: true)
+            && child.HasDpiLayoutScalingWork(autoSizeOnly: true, scalingParents: scalingParents)
             && child.ParentInternal == initialParent
             && child.HasDpiLayoutScalingWork(autoSizeOnly: false)
             && child.ParentInternal == initialParent
@@ -2054,7 +2056,7 @@ public class ContainerControl : ScrollableControl, IContainerControl
             && child.ParentInternal == initialParent
             && AllowsEarlyDpiScalingThroughAncestors(child)
             // Policy getters can move or scale the candidate without reparenting the resuming control.
-            && child.HasDpiLayoutScalingWork(autoSizeOnly: true, checkScaleChildren: false);
+            && child.HasDpiLayoutScalingWork(autoSizeOnly: true, checkScaleChildren: false, scalingParents: scalingParents);
     }
 
     private bool AllowsEarlyDpiScalingThroughAncestors(Control child)

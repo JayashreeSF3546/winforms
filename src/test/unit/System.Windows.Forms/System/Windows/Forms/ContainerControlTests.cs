@@ -1191,22 +1191,35 @@ public class ContainerControlTests
     }
 
     [WinFormsTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ContainerControl_DpiScaling_PolicyCallbackMovingOnlyButtonDoesNotScaleUnrelatedBounds(bool fromForm)
+    [InlineData(false, null)]
+    [InlineData(true, null)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void ContainerControl_DpiScaling_PolicyCallbackUsesOnlyReachableButtons(bool fromForm, bool? scaleSecondButton)
     {
         using ScaleChildrenForm form = new();
         using ScaleChildrenPanel panel = new() { Bounds = new Rectangle(72, 96, 300, 240) };
         using UserControl independent = new() { AutoScaleMode = AutoScaleMode.Dpi };
         using CheckBox button = new() { AutoSize = true, Text = "Option", Location = new Point(72, 96) };
         using Label label = new() { Text = "Label", Location = new Point(72, 96) };
+        using Panel nested = scaleSecondButton is true ? new Panel() : new NonScalingPanel();
+        using CheckBox second = new() { AutoSize = true, Text = "Second", Location = new Point(72, 96) };
         form.SuspendLayout();
         panel.SuspendLayout();
         independent.SuspendLayout();
+        nested.SuspendLayout();
         form.Controls.Add(panel);
         form.Controls.Add(independent);
         panel.Controls.Add(button);
         panel.Controls.Add(label);
+        if (scaleSecondButton is not null)
+        {
+            panel.Controls.Add(nested);
+            nested.Controls.Add(second);
+        }
+
         form.AutoScaleMode = AutoScaleMode.Dpi;
         SizeF dpi = form.CurrentAutoScaleDimensions;
         form.AutoScaleDimensions = new SizeF(dpi.Width * 3F, dpi.Height * 3F);
@@ -1229,10 +1242,15 @@ public class ContainerControlTests
 
         panel.ResumeLayout(false);
         Assert.Same(independent, button.Parent);
-        Assert.Equal(new Point(72, 96), label.Location);
-        Assert.Equal(new Rectangle(72, 96, 300, 240), panel.Bounds);
+        Point expectedLocation = scaleSecondButton is true ? new(24, 32) : new(72, 96);
+        Rectangle expectedBounds = scaleSecondButton is true ? new(24, 32, 100, 80) : new(72, 96, 300, 240);
+        Assert.Equal(expectedLocation, label.Location);
+        Assert.Equal(expectedBounds, panel.Bounds);
+        Assert.Equal(expectedLocation, second.Location);
         form.ResumeLayout(false);
         Assert.Equal(new Point(24, 32), label.Location);
+        Assert.Equal(new Rectangle(24, 32, 100, 80), panel.Bounds);
+        Assert.Equal(expectedLocation, second.Location);
     }
 
     [WinFormsTheory]

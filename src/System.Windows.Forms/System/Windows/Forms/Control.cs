@@ -10585,7 +10585,10 @@ public unsafe partial class Control :
         }
     }
 
-    internal bool HasDpiLayoutScalingWork(bool autoSizeOnly, bool checkScaleChildren = true)
+    internal bool HasDpiLayoutScalingWork(
+        bool autoSizeOnly,
+        bool checkScaleChildren = true,
+        HashSet<Control>? scalingParents = null)
     {
         if (this is ContainerControl { AutoScaleMode: not AutoScaleMode.Inherit })
         {
@@ -10599,13 +10602,24 @@ public unsafe partial class Control :
 
         if (!_doNotScaleChildren && ChildControls is { Count: > 0 } children)
         {
+            bool hasCandidate = false;
             for (int i = 0; i < children.Count; i++)
             {
-                if (children[i].HasDpiLayoutScalingWork(autoSizeOnly, checkScaleChildren))
+                if (children[i].HasDpiLayoutScalingWork(autoSizeOnly, checkScaleChildren, scalingParents))
                 {
-                    // Don't invoke the virtual getter on branches with no candidate for scaling.
-                    return !checkScaleChildren || ScaleChildren;
+                    hasCandidate = true;
+                    if (scalingParents is null || !checkScaleChildren)
+                    {
+                        break;
+                    }
                 }
+            }
+
+            // Remember approved branches so the final scan respects opt-outs without more callbacks.
+            if (hasCandidate && (checkScaleChildren ? ScaleChildren : scalingParents?.Contains(this) == true))
+            {
+                scalingParents?.Add(this);
+                return true;
             }
         }
 
