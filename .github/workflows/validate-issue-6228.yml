@@ -13,7 +13,7 @@ jobs:
   regression-tests:
     if: github.repository == 'JayashreeSF3546/winforms'
     name: Windows ${{ matrix.architecture }} ${{ matrix.configuration }}
-    runs-on: windows-2025
+    runs-on: windows-2025-vs2026
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -38,7 +38,7 @@ jobs:
         id: build
         run: |
           & .\build.cmd `
-            -msbuildEngine dotnet `
+            -msbuildEngine vs `
             -configuration ${{ matrix.configuration }} `
             -platform ${{ matrix.architecture }} `
             -projects Winforms.sln `
@@ -51,7 +51,7 @@ jobs:
           & .\eng\common\build.ps1 `
             -nativeToolsOnMachine `
             -test `
-            -msbuildEngine dotnet `
+            -msbuildEngine vs `
             -configuration ${{ matrix.configuration }} `
             -platform ${{ matrix.architecture }} `
             /p:TargetArchitecture=${{ matrix.architecture }} `
@@ -67,7 +67,7 @@ jobs:
           & .\eng\common\build.ps1 `
             -nativeToolsOnMachine `
             -integrationTest `
-            -msbuildEngine dotnet `
+            -msbuildEngine vs `
             -configuration ${{ matrix.configuration }} `
             -platform ${{ matrix.architecture }} `
             /p:TargetArchitecture=${{ matrix.architecture }} `
