@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   regression-tests:
-    if: github.repository == 'Rabina4363sf/winforms'
+    if: github.repository == 'JayashreeSF3546/winforms'
     name: Windows ${{ matrix.architecture }} ${{ matrix.configuration }}
     runs-on: windows-2025
     timeout-minutes: 120
