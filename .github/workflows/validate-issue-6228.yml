@@ -1,6 +1,8 @@
 name: Validate Windows build and full test suites
 
 on:
+  push:
+    branches: [6228_SubBranch]
   workflow_dispatch:
   workflow_call:
 
