@@ -106,17 +106,6 @@ internal static class Program
             .ConfigureApplicationFeatures(features =>
             {
                 features.CommandLine = tokens;
-                features.Starting = (_, e) =>
-                {
-                    probe.Ui("starting");
-                    Probe.Require(!Application.MessageLoop, "Startup entered the root pump.");
-                    probe.Tokens(e.CommandLine);
-                    e.Cancel = scenario == "cancel";
-                    if (scenario == "startup-failure")
-                    {
-                        throw probe.Failure;
-                    }
-                };
                 features.Shutdown = (_, _) =>
                 {
                     Probe.Require(SynchronizationContext.Current is WindowsFormsSynchronizationContext,
@@ -157,7 +146,24 @@ internal static class Program
 
                 if (scenario.StartsWith("splash-", StringComparison.Ordinal))
                 {
-                    features.SplashScreenFactory = () => splash = new WinFormsSplashScreen();
+                    features.SplashScreenFactory = () =>
+                    {
+                        WinFormsSplashScreen screen = new();
+                        splash = screen;
+                        if (scenario == "splash-factory-stop")
+                        {
+                            screen.VisibleChanged += (_, _) =>
+                            {
+                                if (screen.Visible)
+                                {
+                                    probe.Ui("splash-visible");
+                                }
+                            };
+                            _ = app!.StopAsync();
+                        }
+
+                        return screen;
+                    };
                     features.SplashTimeProvider = clock;
                     features.MinimumSplashDisplayTime = TimeSpan.FromSeconds(2);
                 }
@@ -172,6 +178,17 @@ internal static class Program
                     main!.Close();
                 }, _ => probe.Add("logging-failure"));
             tokens[0] = "mutated after Build";
+            app.Starting += (_, e) =>
+            {
+                probe.Ui("starting");
+                Probe.Require(!Application.MessageLoop, "Startup entered the root pump.");
+                probe.Tokens(e.CommandLine);
+                e.Cancel = scenario == "cancel";
+                if (scenario == "startup-failure")
+                {
+                    throw probe.Failure;
+                }
+            };
             app.Lifetime.ApplicationStarted += (_, _) =>
             {
                 probe.Ui("started");
@@ -212,7 +229,9 @@ internal static class Program
         Probe.Require(network.Subscriptions == 0, "Network subscription leaked.");
         if (splash is not null)
         {
-            Probe.Require(splash.IsDisposed && clock.TimerDisposed, "Splash/timer leaked.");
+            Probe.Require(
+                splash.IsDisposed && (scenario == "splash-factory-stop" || clock.TimerDisposed),
+                "Splash/timer leaked.");
             probe.Ui("splash-clean");
         }
 
@@ -227,28 +246,6 @@ internal static class Program
             // Parent-owned redirected stdin is the barrier; no global event or polling delay.
             Console.WriteLine("ARMED");
             Probe.Require(Console.ReadLine() == "go", "Missing election release.");
-        }
-
-        WinFormsSingleInstanceIdentity identity = WinFormsSingleInstanceIdentity.Create(
-            tokens[0], scenario == "ipc-validate-version" ? "14980-other" : "14978");
-        WinFormsSingleInstanceSelection selection = WinFormsSingleInstance.SelectAsync(
-            identity, tokens.Skip(1), false, TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
-        probe.Add(selection.Result.ToString());
-        if (selection.Primary is null)
-        {
-            return;
-        }
-
-        using WinFormsSingleInstance primary = selection.Primary;
-        if (scenario is "ipc-secondary" or "ipc-notready")
-        {
-            if (scenario == "ipc-notready")
-            {
-                Console.WriteLine("READY");
-                Console.ReadLine();
-            }
-
-            return;
         }
 
         WinFormsApplication? app = null;
@@ -267,11 +264,32 @@ internal static class Program
         }
         else
         {
-            builder.UseStartupForm<Form>();
+            builder.UseHost(new HostBuilder().ConfigureServices((_, _) => probe.Ui("host-build")))
+                .UseApplicationContext(() =>
+                {
+                    probe.Ui("activate");
+                    Form form = new() { ShowInTaskbar = false };
+                    form.Shown += (_, _) =>
+                    {
+                        probe.Ui("shown");
+                        SignalReady();
+                    };
+                    return new ApplicationContext(form);
+                })
+                .ConfigureApplicationFeatures(features =>
+                {
+                    features.MinimumSplashDisplayTime = TimeSpan.Zero;
+                    features.SplashScreenFactory = () =>
+                    {
+                        probe.Ui("splash-create");
+                        return new WinFormsSplashScreen();
+                    };
+                });
         }
 
-        using (app = builder
-            .UseSingleInstance(primary, (_, request) =>
+        using (app = builder.BuildSingleInstance(
+            tokens[0], scenario == "ipc-validate-version" ? "14980-other" : "14978", tokens.Skip(1),
+            out WinFormsSingleInstanceResult result, (_, request) =>
             {
                 probe.Ui("next");
                 probe.Tokens(request.CommandLine);
@@ -281,23 +299,48 @@ internal static class Program
                 {
                     throw probe.Failure;
                 }
-            }).Build())
+            }, requestForeground: false))
         {
-            app.Lifetime.ApplicationStarted += (_, _) => probe.Post(() =>
+            probe.Add(result.ToString());
+            if (app is null || scenario == "ipc-secondary")
             {
-                if (validation)
+                return;
+            }
+
+            if (validation)
+            {
+                app.Lifetime.ApplicationStarted += (_, _) => probe.Post(() =>
                 {
                     probe.Ui("started");
-                }
-
-                Console.WriteLine("READY");
-                _ = Task.Run(async () =>
-                {
-                    await Console.In.ReadLineAsync();
-                    await app.StopAsync();
+                    SignalReady();
                 });
-            });
+            }
+            else
+            {
+                app.Starting += (_, e) =>
+                {
+                    probe.Ui("starting");
+                    Probe.Require(e.CommandLine.SequenceEqual(tokens.Skip(1)), "Wrong startup arguments.");
+                    if (scenario == "ipc-notready")
+                    {
+                        Console.WriteLine("READY");
+                        Console.ReadLine();
+                        e.Cancel = true;
+                    }
+                };
+            }
+
             app.Run();
+        }
+
+        void SignalReady()
+        {
+            Console.WriteLine("READY");
+            _ = Task.Run(async () =>
+            {
+                await Console.In.ReadLineAsync();
+                await app!.StopAsync();
+            });
         }
     }
 

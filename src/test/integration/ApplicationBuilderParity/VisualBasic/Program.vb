@@ -90,16 +90,6 @@ Namespace ApplicationBuilderParity.VisualBasic
                 ConfigureApplicationFeatures(
                     Sub(features)
                         features.CommandLine = tokens
-                        features.Starting =
-                            Sub(sender, e)
-                                probe.Ui("starting")
-                                Check.Require(Not Application.MessageLoop, "Startup entered the root pump.")
-                                probe.Tokens(e.CommandLine)
-                                e.Cancel = scenario = "cancel"
-                                If scenario = "startup-failure" Then
-                                    Throw probe.Failure
-                                End If
-                            End Sub
                         features.Shutdown =
                             Sub(sender, e)
                                 Check.Require(TypeOf SynchronizationContext.Current Is WindowsFormsSynchronizationContext,
@@ -139,6 +129,17 @@ Namespace ApplicationBuilderParity.VisualBasic
                             features.SplashScreenFactory =
                                 Function()
                                     splash = New WinFormsSplashScreen()
+
+                                    If scenario = "splash-factory-stop" Then
+                                        AddHandler splash.VisibleChanged,
+                                            Sub(sender, e)
+                                                If splash.Visible Then
+                                                    probe.Ui("splash-visible")
+                                                End If
+                                            End Sub
+                                        Dim stopping As Task = app.StopAsync()
+                                    End If
+
                                     Return splash
                                 End Function
                             features.SplashTimeProvider = clock
@@ -156,6 +157,16 @@ Namespace ApplicationBuilderParity.VisualBasic
                     Sub(failure) probe.Add("logging-failure"))
                 app = owned
                 tokens(0) = "mutated after Build"
+                AddHandler app.Starting,
+                    Sub(sender, e)
+                        probe.Ui("starting")
+                        Check.Require(Not Application.MessageLoop, "Startup entered the root pump.")
+                        probe.Tokens(e.CommandLine)
+                        e.Cancel = scenario = "cancel"
+                        If scenario = "startup-failure" Then
+                            Throw probe.Failure
+                        End If
+                    End Sub
                 AddHandler app.Lifetime.ApplicationStarted,
                     Sub(sender, e)
                         probe.Ui("started")
@@ -190,7 +201,9 @@ Namespace ApplicationBuilderParity.VisualBasic
 
             Check.Require(network.Subscriptions = 0, "Network subscription leaked.")
             If splash IsNot Nothing Then
-                Check.Require(splash.IsDisposed AndAlso clock.TimerDisposed, "Splash/timer leaked.")
+                Check.Require(
+                    splash.IsDisposed AndAlso (scenario = "splash-factory-stop" OrElse clock.TimerDisposed),
+                    "Splash/timer leaked.")
                 probe.Ui("splash-clean")
             End If
 
@@ -205,74 +218,95 @@ Namespace ApplicationBuilderParity.VisualBasic
                 Check.Require(Console.ReadLine() = "go", "Missing election release.")
             End If
 
-            Dim identity = WinFormsSingleInstanceIdentity.Create(
-                tokens(0), If(scenario = "ipc-validate-version", "14980-other", "14978"))
-            Dim selection = WinFormsSingleInstance.SelectAsync(
-                identity, tokens.Skip(1), False, TimeSpan.FromSeconds(10)).GetAwaiter().GetResult()
-            probe.Add(selection.Result.ToString())
-            If selection.Primary Is Nothing Then
-                Return
+            Dim app As WinFormsApplication = Nothing
+            Dim signalReady As Action =
+                Sub()
+                    Console.WriteLine("READY")
+                    Dim listener As Task = Task.Run(
+                        Async Function()
+                            Await Console.In.ReadLineAsync()
+                            Await app.StopAsync()
+                        End Function)
+                End Sub
+            Dim builder = WinFormsApplication.CreateBuilder()
+            If validation Then
+                builder.UseHost(New HostBuilder().ConfigureServices(
+                    Sub(services)
+                        services.AddSingleton(Of IHostedService)(Function(provider) New DrainService(probe))
+                    End Sub)).
+                    UseApplicationContext(
+                        Function()
+                            probe.Ui("activate")
+                            Dim form As New Form With {.ShowInTaskbar = False}
+                            AddHandler form.Disposed, Sub(sender, e) probe.Ui("form-dispose")
+                            Return New ApplicationContext(form)
+                        End Function)
+            Else
+                builder.UseHost(New HostBuilder().ConfigureServices(Sub(context, services) probe.Ui("host-build"))).
+                    UseApplicationContext(
+                        Function()
+                            probe.Ui("activate")
+                            Dim form As New Form With {.ShowInTaskbar = False}
+                            AddHandler form.Shown,
+                                Sub(sender, e)
+                                    probe.Ui("shown")
+                                    signalReady()
+                                End Sub
+                            Return New ApplicationContext(form)
+                        End Function).
+                    ConfigureApplicationFeatures(
+                        Sub(features)
+                            features.MinimumSplashDisplayTime = TimeSpan.Zero
+                            features.SplashScreenFactory =
+                                Function()
+                                    probe.Ui("splash-create")
+                                    Return New WinFormsSplashScreen()
+                                End Function
+                        End Sub)
             End If
 
-            Using primary As WinFormsSingleInstance = selection.Primary
-                If scenario = "ipc-secondary" OrElse scenario = "ipc-notready" Then
-                    If scenario = "ipc-notready" Then
-                        Console.WriteLine("READY")
-                        Console.ReadLine()
+            Dim result As WinFormsSingleInstanceResult
+            Using owned = builder.BuildSingleInstance(
+                tokens(0), If(scenario = "ipc-validate-version", "14980-other", "14978"), tokens.Skip(1), result,
+                Sub(sender, request)
+                    probe.Ui("next")
+                    probe.Tokens(request.CommandLine)
+                    probe.Requests.Add(request.CommandLine.ToArray())
+                    request.BringToForeground = False
+                    If scenario = "ipc-failure" Then
+                        Throw probe.Failure
                     End If
-
+                End Sub,
+                requestForeground:=False)
+                probe.Add(result.ToString())
+                If owned Is Nothing OrElse scenario = "ipc-secondary" Then
                     Return
                 End If
 
-                Dim app As WinFormsApplication = Nothing
-                Dim builder = WinFormsApplication.CreateBuilder()
+                app = owned
                 If validation Then
-                    builder.UseHost(New HostBuilder().ConfigureServices(
-                        Sub(services)
-                            services.AddSingleton(Of IHostedService)(Function(provider) New DrainService(probe))
-                        End Sub)).
-                        UseApplicationContext(
-                            Function()
-                                probe.Ui("activate")
-                                Dim form As New Form With {.ShowInTaskbar = False}
-                                AddHandler form.Disposed, Sub(sender, e) probe.Ui("form-dispose")
-                                Return New ApplicationContext(form)
-                            End Function)
-                Else
-                    builder.UseStartupForm(Of Form)()
-                End If
-
-                Using owned = builder.
-                    UseSingleInstance(
-                        primary,
-                        Sub(sender, request)
-                            probe.Ui("next")
-                            probe.Tokens(request.CommandLine)
-                            probe.Requests.Add(request.CommandLine.ToArray())
-                            request.BringToForeground = False
-                            If scenario = "ipc-failure" Then
-                                Throw probe.Failure
-                            End If
-                        End Sub).Build()
-                    app = owned
                     AddHandler app.Lifetime.ApplicationStarted,
                         Sub(sender, e)
                             probe.Post(
                                 Sub()
-                                    If validation Then
-                                        probe.Ui("started")
-                                    End If
-
-                                    Console.WriteLine("READY")
-                                    Dim listener As Task = Task.Run(
-                                        Async Function()
-                                            Await Console.In.ReadLineAsync()
-                                            Await app.StopAsync()
-                                        End Function)
+                                    probe.Ui("started")
+                                    signalReady()
                                 End Sub)
                         End Sub
-                    app.Run()
-                End Using
+                Else
+                    AddHandler app.Starting,
+                        Sub(sender, e)
+                            probe.Ui("starting")
+                            Check.Require(e.CommandLine.SequenceEqual(tokens.Skip(1)), "Wrong startup arguments.")
+                            If scenario = "ipc-notready" Then
+                                Console.WriteLine("READY")
+                                Console.ReadLine()
+                                e.Cancel = True
+                            End If
+                        End Sub
+                End If
+
+                app.Run()
             End Using
         End Sub
     End Module

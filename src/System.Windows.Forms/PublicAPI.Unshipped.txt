@@ -5,10 +5,12 @@ Microsoft.Extensions.WinForms.WinFormsApplication.Host.get -> Microsoft.Extensio
 Microsoft.Extensions.WinForms.WinFormsApplication.Lifetime.get -> Microsoft.Extensions.WinForms.WinFormsApplicationLifetime!
 Microsoft.Extensions.WinForms.WinFormsApplication.Run() -> void
 Microsoft.Extensions.WinForms.WinFormsApplication.Run(System.Threading.CancellationToken cancellationToken) -> void
+Microsoft.Extensions.WinForms.WinFormsApplication.Starting -> System.EventHandler<Microsoft.Extensions.WinForms.WinFormsStartingEventArgs!>?
 Microsoft.Extensions.WinForms.WinFormsApplication.StopAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Microsoft.Extensions.WinForms.WinFormsApplication.UiScope.get -> Microsoft.Extensions.WinForms.WinFormsUiScope!
 Microsoft.Extensions.WinForms.WinFormsApplicationBuilder
 Microsoft.Extensions.WinForms.WinFormsApplicationBuilder.Build() -> Microsoft.Extensions.WinForms.WinFormsApplication!
+Microsoft.Extensions.WinForms.WinFormsApplicationBuilder.BuildSingleInstance(string! applicationId, string! versionCohort, System.Collections.Generic.IEnumerable<string!>! arguments, out Microsoft.Extensions.WinForms.WinFormsSingleInstanceResult result, System.EventHandler<Microsoft.Extensions.WinForms.WinFormsNextInstanceRequest!>? nextInstance = null, bool requestForeground = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> Microsoft.Extensions.WinForms.WinFormsApplication?
 Microsoft.Extensions.WinForms.WinFormsApplicationBuilder.Properties.get -> System.Collections.Generic.IDictionary<object!, object!>!
 Microsoft.Extensions.WinForms.WinFormsApplicationBuilder.Services.get -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
 Microsoft.Extensions.WinForms.WinFormsApplicationBuilder.UseApplicationContext(System.Func<System.Windows.Forms.ApplicationContext!>! contextFactory) -> Microsoft.Extensions.WinForms.WinFormsApplicationBuilder!
@@ -38,6 +40,22 @@ Microsoft.Extensions.WinForms.WinFormsFormScope.Dispose() -> void
 Microsoft.Extensions.WinForms.WinFormsFormScope.Form.get -> System.Windows.Forms.Form!
 Microsoft.Extensions.WinForms.WinFormsFormScope.Show() -> void
 Microsoft.Extensions.WinForms.WinFormsFormScope.ShowDialog() -> System.Windows.Forms.DialogResult
+Microsoft.Extensions.WinForms.WinFormsNextInstanceRequest
+Microsoft.Extensions.WinForms.WinFormsNextInstanceRequest.BringToForeground.get -> bool
+Microsoft.Extensions.WinForms.WinFormsNextInstanceRequest.BringToForeground.set -> void
+Microsoft.Extensions.WinForms.WinFormsNextInstanceRequest.CommandLine.get -> System.Collections.ObjectModel.ReadOnlyCollection<string!>!
+Microsoft.Extensions.WinForms.WinFormsSingleInstanceResult
+Microsoft.Extensions.WinForms.WinFormsSingleInstanceResult.Handled = 1 -> Microsoft.Extensions.WinForms.WinFormsSingleInstanceResult
+Microsoft.Extensions.WinForms.WinFormsSingleInstanceResult.HandledFocusFailed = 5 -> Microsoft.Extensions.WinForms.WinFormsSingleInstanceResult
+Microsoft.Extensions.WinForms.WinFormsSingleInstanceResult.HandlerFailed = 4 -> Microsoft.Extensions.WinForms.WinFormsSingleInstanceResult
+Microsoft.Extensions.WinForms.WinFormsSingleInstanceResult.NotReady = 2 -> Microsoft.Extensions.WinForms.WinFormsSingleInstanceResult
+Microsoft.Extensions.WinForms.WinFormsSingleInstanceResult.Primary = 0 -> Microsoft.Extensions.WinForms.WinFormsSingleInstanceResult
+Microsoft.Extensions.WinForms.WinFormsSingleInstanceResult.Rejected = 7 -> Microsoft.Extensions.WinForms.WinFormsSingleInstanceResult
+Microsoft.Extensions.WinForms.WinFormsSingleInstanceResult.Stopping = 3 -> Microsoft.Extensions.WinForms.WinFormsSingleInstanceResult
+Microsoft.Extensions.WinForms.WinFormsSingleInstanceResult.Unavailable = 6 -> Microsoft.Extensions.WinForms.WinFormsSingleInstanceResult
+Microsoft.Extensions.WinForms.WinFormsSingleInstanceResult.Unknown = 8 -> Microsoft.Extensions.WinForms.WinFormsSingleInstanceResult
+Microsoft.Extensions.WinForms.WinFormsStartingEventArgs
+Microsoft.Extensions.WinForms.WinFormsStartingEventArgs.CommandLine.get -> System.Collections.ObjectModel.ReadOnlyCollection<string!>!
 Microsoft.Extensions.WinForms.WinFormsUiScope
 Microsoft.Extensions.WinForms.WinFormsUiScope.CreateForm(System.Func<System.IServiceProvider!, System.Windows.Forms.Form!>! factory, Microsoft.Extensions.WinForms.WinFormsFormScope? owner = null) -> Microsoft.Extensions.WinForms.WinFormsFormScope!
 Microsoft.Extensions.WinForms.WinFormsUiScope.Dispose() -> void

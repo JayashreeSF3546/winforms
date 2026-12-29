@@ -169,7 +169,7 @@ public sealed class WinFormsApplication : IDisposable
     {
         try
         {
-            _nextInstance!.Invoke(this, request);
+            _nextInstance?.Invoke(this, request);
         }
         catch (Exception exception) when (!exception.IsCriticalException())
         {
@@ -204,12 +204,14 @@ public sealed class WinFormsApplication : IDisposable
     internal WinFormsApplication(
         WinFormsApplicationOptions options,
         IHost? host = null,
-        WinFormsApplicationFeatures? features = null)
+        WinFormsApplicationFeatures? features = null,
+        ReadOnlyCollection<string>? startupArguments = null)
     {
         _ownerThread = options.OwnerThread;
         _options = options;
         _host = host;
         _features = features;
+        StartupArguments = startupArguments;
         Information = features?.ApplicationAssembly is { } assembly
             ? new WinFormsApplicationInformation(assembly)
             : null;
@@ -228,6 +230,20 @@ public sealed class WinFormsApplication : IDisposable
     ///  Gets this application's lifetime notifications.
     /// </summary>
     public WinFormsApplicationLifetime Lifetime { get; }
+
+    /// <summary>
+    ///  Occurs on the application's owning thread after the optional host starts and before the
+    ///  Builder creates the splash or activates the startup form or context.
+    /// </summary>
+    /// <remarks>
+    ///  <para>
+    ///   Set <see cref="CancelEventArgs.Cancel"/> to skip UI startup. Handlers run synchronously
+    ///   before the message loop and must not wait for application shutdown.
+    ///  </para>
+    /// </remarks>
+    public event EventHandler<WinFormsStartingEventArgs>? Starting;
+
+    private ReadOnlyCollection<string>? StartupArguments { get; }
 
     /// <summary>
     ///  Gets the coordinated host, or null when no host builder was selected.
@@ -366,16 +382,17 @@ public sealed class WinFormsApplication : IDisposable
                     _dispatcher = threadContext.MarshallingControl;
                 }
 
-                if (!StopRequested)
+                if (!StopRequested && (_features?.Starting is not null || Starting is not null))
                 {
-                    if (_features is not null)
+                    ReadOnlyCollection<string> arguments = StartupArguments
+                        ?? (ReadOnlyCollection<string>?)_features?.CommandLine
+                        ?? Array.AsReadOnly(Environment.GetCommandLineArgs()[1..]);
+                    WinFormsStartingEventArgs starting = new(arguments);
+                    _features?.Starting?.Invoke(this, starting);
+                    Starting?.Invoke(this, starting);
+                    if (starting.Cancel)
                     {
-                        WinFormsStartingEventArgs starting = new((ReadOnlyCollection<string>)_features.CommandLine!);
-                        _features.Starting?.Invoke(this, starting);
-                        if (starting.Cancel)
-                        {
-                            RequestStop();
-                        }
+                        RequestStop();
                     }
                 }
 
@@ -391,7 +408,10 @@ public sealed class WinFormsApplication : IDisposable
                         _splash = new WinFormsSplashLifetime(
                             screen, _features.SplashTimeProvider, _features.MinimumSplashDisplayTime,
                             _dispatcher!, RecordServiceFailure, RecordPostedServiceFailure, RequestStop);
-                        _splash.Show();
+                        if (!StopRequested)
+                        {
+                            _splash.Show();
+                        }
                     }
                 }
 

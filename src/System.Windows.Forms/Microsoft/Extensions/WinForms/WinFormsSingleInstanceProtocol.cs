@@ -9,7 +9,7 @@ namespace Microsoft.Extensions.WinForms;
 /// <summary>
 ///  Describes one activation, independently of the original startup arguments.
 /// </summary>
-internal sealed class WinFormsNextInstanceRequest : EventArgs
+public sealed class WinFormsNextInstanceRequest : EventArgs
 {
     internal WinFormsNextInstanceRequest(Guid id, IEnumerable<string> arguments, bool requestForeground)
     {
@@ -28,23 +28,40 @@ internal sealed class WinFormsNextInstanceRequest : EventArgs
     }
 
     internal Guid Id { get; }
-    internal ReadOnlyCollection<string> CommandLine { get; }
-    internal bool BringToForeground { get; set; }
+
+    /// <summary>
+    ///  Gets the argument tokens sent by the secondary process.
+    /// </summary>
+    public ReadOnlyCollection<string> CommandLine { get; }
+
+    /// <summary>
+    ///  Gets or sets whether to attempt to activate the primary application's main window.
+    /// </summary>
+    public bool BringToForeground { get; set; }
 }
 
 /// <summary>
 ///  Reports only the outcome actually observed, never exactly-once delivery or focus success.
 /// </summary>
-internal enum WinFormsSingleInstanceResult : byte
+public enum WinFormsSingleInstanceResult : byte
 {
+    /// <summary>This launch was admitted.</summary>
     Primary,
+    /// <summary>The primary processed the request.</summary>
     Handled,
+    /// <summary>The primary was starting; the request was not queued.</summary>
     NotReady,
+    /// <summary>The primary was stopping.</summary>
     Stopping,
+    /// <summary>The primary's next-instance handler threw.</summary>
     HandlerFailed,
+    /// <summary>The primary processed the request, but the window activation attempt threw.</summary>
     HandledFocusFailed,
+    /// <summary>The primary could not be contacted or could not dispatch the request.</summary>
     Unavailable,
+    /// <summary>The connection was refused or its peer could not be verified.</summary>
     Rejected,
+    /// <summary>Delivery could not be determined.</summary>
     Unknown
 }
 

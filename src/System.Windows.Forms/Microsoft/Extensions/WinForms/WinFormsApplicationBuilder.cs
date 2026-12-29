@@ -1,6 +1,7 @@
 ﻿// Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
+using System.Collections.ObjectModel;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Windows.Forms;
@@ -391,6 +392,71 @@ public sealed partial class WinFormsApplicationBuilder
         => Build(host: null);
 
     internal WinFormsApplication Build(IHost? host)
+        => Build(host, _singleInstance, _nextInstance);
+
+    /// <summary>
+    ///  Elects the primary for the same application ID, version cohort, executable path, Windows
+    ///  user and session before applying startup configuration or building the host.
+    /// </summary>
+    /// <param name="applicationId">A stable application identifier shared by all launches.</param>
+    /// <param name="versionCohort">An identifier shared by versions that coordinate with each other.</param>
+    /// <param name="arguments">Argument tokens, excluding the executable name.</param>
+    /// <param name="result">The observed admission or handoff outcome.</param>
+    /// <param name="nextInstance">Optional callback on the primary application's owning thread.</param>
+    /// <param name="requestForeground">Whether to attempt to activate the existing main window.</param>
+    /// <param name="cancellationToken">A token that can cancel admission before host construction.</param>
+    /// <returns>The built application if admitted; otherwise, <see langword="null"/>.</returns>
+    /// <remarks>
+    ///  <para>
+    ///   Handoff uses a ten-second timeout. Early requests are not queued or retried. A non-primary
+    ///   launch should exit without building or running another application. Window activation is
+    ///   best effort; a handled result does not guarantee foreground focus.
+    ///  </para>
+    /// </remarks>
+    public WinFormsApplication? BuildSingleInstance(
+        string applicationId,
+        string versionCohort,
+        IEnumerable<string> arguments,
+        out WinFormsSingleInstanceResult result,
+        EventHandler<WinFormsNextInstanceRequest>? nextInstance = null,
+        bool requestForeground = true,
+        CancellationToken cancellationToken = default)
+    {
+        VerifyCanConfigure();
+        ArgumentNullException.ThrowIfNull(arguments);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_singleInstance is not null)
+        {
+            throw new InvalidOperationException(SR.WinFormsApplication_SingleInstanceAlreadyClaimed);
+        }
+
+        WinFormsSingleInstanceIdentity identity = WinFormsSingleInstanceIdentity.Create(applicationId, versionCohort);
+        string[] tokens = [.. arguments.Take(WinFormsSingleInstanceProtocol.MaximumArguments + 1)];
+        WinFormsSingleInstanceSelection selection = WinFormsSingleInstance.SelectAsync(
+            identity, tokens, requestForeground, TimeSpan.FromSeconds(10), cancellationToken).GetAwaiter().GetResult();
+        result = selection.Result;
+        if (selection.Primary is not { } primary)
+        {
+            return null;
+        }
+
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Build(host: null, primary, nextInstance, Array.AsReadOnly(tokens));
+        }
+        catch
+        {
+            primary.Dispose();
+            throw;
+        }
+    }
+
+    private WinFormsApplication Build(
+        IHost? host,
+        WinFormsSingleInstance? singleInstance,
+        EventHandler<WinFormsNextInstanceRequest>? nextInstance,
+        ReadOnlyCollection<string>? startupArguments = null)
     {
         VerifyCanConfigure();
         if (_startupForm is null && _contextFactory is null && _serviceFormFactory is null && _scopedContextFactory is null)
@@ -421,7 +487,7 @@ public sealed partial class WinFormsApplicationBuilder
         WinFormsApplicationFeatures? features = _features?.Snapshot();
         ApplyStartupConfiguration();
         WinFormsApplicationOptions options = new(_ownerThread, _startupForm, _contextFactory, _serviceFormFactory, _scopedContextFactory);
-        WinFormsApplication application = new(options, host, features);
+        WinFormsApplication application = new(options, host, features, startupArguments);
         if (_hostBuilder is not null)
         {
             // Generic Host build is single-use, including when its build operation fails.
@@ -465,7 +531,7 @@ public sealed partial class WinFormsApplicationBuilder
         _services?.MakeReadOnly();
         try
         {
-            application.AttachSingleInstance(_singleInstance, _nextInstance);
+            application.AttachSingleInstance(singleInstance, nextInstance);
         }
         catch
         {

@@ -3,8 +3,8 @@
 Issue: [dotnet/winforms#14976 — Implement secure single-instance and next-instance activation][issue].
 Parent: [dotnet/winforms#14972][parent].
 
-Status: **bounded internal opt-in implementation; not an approved public API, shipping-security
-certification, or full issue acceptance**. No classic VB Application Framework behavior is changed.
+Status: **bounded Builder opt-in implementation; public API is unshipped**.
+No classic VB Application Framework behavior is changed.
 The [inventory][inventory], [contracts][contracts], and [shared lifecycle][lifecycle] remain the
 compatibility baselines (committed contracts `f0a17b129`, lifecycle `67309ecd1`).
 Upstream child, parent and cited issue bodies were read through GitHub's API on 2026-11-06.
@@ -17,12 +17,12 @@ and exit. This requires more than “a pipe already exists”: the endpoint must
 identity policy explicit, and the result must say whether a handler actually finished.
 
 ```text
-Entry point: explicitly choose logical ID, version cohort and handoff deadline
+BuildSingleInstance: explicitly choose logical ID and version cohort
   -> validate/snapshot arguments -> try exclusive local pipe creation
        acquired -> primary lease; listener initially responds NotReady
-                   -> configure existing builder -> Build once -> transfer lease
+                   -> apply Builder configuration -> build host -> transfer lease
                    -> Run on caller STA -> host startup -> Starting
-                   -> deferred root context -> ApplicationStarted -> existing root pump
+                   -> optional splash -> deferred root context -> ApplicationStarted -> existing root pump
        occupied/denied -> connect locally, authenticate endpoint and verify process
                          -> send one framed request -> await matching completion response
                          -> return secondary result; do NOT Build/Run another UI
@@ -156,37 +156,37 @@ if requested and not stopping. Minimized Form is restored; `Form.Activate()` obe
 There is no `OpenForms` search, forced foreground grant, wrong-window selection or claim of focus
 success. Custom/tray contexts without MainForm still receive activation; no window is invented.
 
-## Small internal-use sketch
+## Public Builder opt-in
 
-This is composition code **inside a friend/internal prototype consumer**, not a public API sample.
-Run it from the application's owning STA entry point. Do not block that STA on host/UI callbacks.
+Call `BuildSingleInstance` on the application's owning STA instead of `Build`. It acquires
+the primary lease before applying Builder startup settings or building the host and releases
+it if the build fails. A secondary sends its original tokens once and receives an observed
+result; it never creates an application. `NotReady` means exit without retry or queueing.
 
 ```csharp
-var identity = WinFormsSingleInstanceIdentity.Create("Contoso.Editor", "1.2");
-var role = WinFormsSingleInstance.SelectAsync(
-    identity, args, requestForeground: true, timeout: TimeSpan.FromSeconds(5))
-    .GetAwaiter().GetResult();
-if (role.Primary is null)
+using WinFormsApplication? app = WinFormsApplication.CreateBuilder()
+    .UseStartupForm<EditorForm>()
+    .BuildSingleInstance("Contoso.Editor", "1.2", args, out var result, (_, request) =>
+    {
+        // Runs on the primary's owner STA. Consume request.CommandLine here.
+    });
+if (app is null)
 {
-    // Return/report role.Result; Unknown is not safe to retry.
+    // Report result if needed; Unknown is not safe to retry.
     return;
 }
 
-using var primary = role.Primary; // remains caller-owned if Build throws
-using var app = WinFormsApplication.CreateBuilder()
-    .UseStartupForm<EditorForm>()
-    .UseSingleInstance(primary, (sender, request) =>
-    {
-        // Runs on the application's existing owner STA.
-        // Consume request.CommandLine without reparsing; may set BringToForeground = false.
-    })
-    .Build();
-app.Run(); // application owns transport through coordinated cleanup
+app.Starting += (_, e) =>
+{
+    // Set e.Cancel to skip startup before the Builder creates its splash or form.
+};
+app.Run();
 ```
 
-Builders which do not select this feature retain their original behavior. No changes to
-`WindowsFormsApplicationBase`, public approval files, classic VB defaults or generated events.
-No splash/services, migration sample projects, broad parity suite or benchmarks are added.
+The same APIs are available in Visual Basic. Ordinary `Build()` remains multi-instance.
+`Starting` is an opt-in synchronous event raised after the optional host starts and before
+Builder-owned UI activation; it is distinct from `Lifetime.ApplicationStarted`.
+`WindowsFormsApplicationBase`, classic VB defaults, and generated events are unchanged.
 
 ## Known reports and disposition
 

@@ -16,7 +16,7 @@ public sealed partial class WinFormsApplicationParityTests(ITestOutputHelper out
 {
     private static readonly string[] s_tokens = ["日本語", "", "two words", "literal \"quotes\"", @"C:\space path\"];
 
-    public static IEnumerable<object[]> Scenarios()
+    public static IEnumerable<TheoryDataRow<string, string>> Scenarios()
     {
         foreach (string language in new[] { "CSharp", "VisualBasic" })
         {
@@ -24,10 +24,11 @@ public sealed partial class WinFormsApplicationParityTests(ITestOutputHelper out
             {
                 "legacy-normal", "legacy-cancel", "legacy-failure",
                 "normal", "cancel", "startup-failure", "settings-failure",
-                "ui-exception", "background-failure", "network", "splash-gate", "splash-stop"
+                "ui-exception", "background-failure", "network",
+                "splash-gate", "splash-stop", "splash-factory-stop"
             })
             {
-                yield return [language, scenario];
+                yield return new(language, scenario);
             }
         }
     }
@@ -57,6 +58,16 @@ public sealed partial class WinFormsApplicationParityTests(ITestOutputHelper out
         if (expected.Length > 0)
         {
             Assert.Equal(expected, events);
+            return;
+        }
+
+        if (scenario == "splash-factory-stop")
+        {
+            AssertOrdered(events, "host-start", "starting", "splash-clean", "returned");
+            Assert.DoesNotContain("splash-visible", events);
+            Assert.DoesNotContain("activate", events);
+            Assert.DoesNotContain("started", events);
+            Assert.DoesNotContain("shown", events);
             return;
         }
 
@@ -133,13 +144,18 @@ public sealed partial class WinFormsApplicationParityTests(ITestOutputHelper out
             Evidence primaryEvidence = await CompleteAsync(primary, errors);
             if (scenario == "ipc-notready")
             {
-                Assert.Equal(["Primary"], primaryEvidence.Events);
+                Assert.Equal(["host-build", "Primary", "starting"], primaryEvidence.Events);
             }
             else
             {
-                Assert.Equal(["Primary", "next", "immutable"], primaryEvidence.Events);
+                Assert.Equal(
+                    ["host-build", "Primary", "starting", "splash-create", "activate", "shown", "next", "immutable"],
+                    primaryEvidence.Events);
                 Assert.Equal(s_tokens, primaryEvidence.Arguments);
             }
+
+            using Process reopened = Start(language, "ipc-secondary", [id]);
+            Assert.Equal(["host-build", "Primary"], (await CompleteAsync(reopened)).Events);
         }
         finally
         {
@@ -162,9 +178,9 @@ public sealed partial class WinFormsApplicationParityTests(ITestOutputHelper out
                 .AsTask().WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
             using Process otherPath = Start(second, "ipc-secondary", [id, .. s_tokens]);
             Evidence otherEvidence = await CompleteAsync(otherPath);
-            Assert.Equal(["Primary"], otherEvidence.Events);
+            Assert.Equal(["host-build", "Primary"], otherEvidence.Events);
             await primary.StandardInput.WriteLineAsync("stop");
-            Assert.Equal(["Primary"], (await CompleteAsync(primary, errors)).Events);
+            Assert.Equal(["host-build", "Primary", "starting"], (await CompleteAsync(primary, errors)).Events);
         }
         finally
         {

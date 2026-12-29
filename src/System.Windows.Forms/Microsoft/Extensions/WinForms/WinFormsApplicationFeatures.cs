@@ -72,9 +72,15 @@ internal sealed class WinFormsApplicationFeatures
 /// <summary>
 ///  Provides original argument tokens and the final mutable startup cancellation decision.
 /// </summary>
-internal sealed class WinFormsStartingEventArgs(ReadOnlyCollection<string> commandLine) : CancelEventArgs
+public sealed class WinFormsStartingEventArgs : CancelEventArgs
 {
-    internal ReadOnlyCollection<string> CommandLine { get; } = commandLine;
+    internal WinFormsStartingEventArgs(ReadOnlyCollection<string> commandLine)
+        => CommandLine = commandLine;
+
+    /// <summary>
+    ///  Gets the original argument tokens, excluding the executable name.
+    /// </summary>
+    public ReadOnlyCollection<string> CommandLine { get; }
 }
 
 /// <summary>
