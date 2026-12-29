@@ -207,106 +207,72 @@ Namespace ApplicationBuilderParity.VisualBasic
 
             Dim identity = WinFormsSingleInstanceIdentity.Create(
                 tokens(0), If(scenario = "ipc-validate-version", "14980-other", "14978"))
-            If scenario = "ipc-secondary" OrElse scenario = "ipc-notready" Then
-                Dim selection = WinFormsSingleInstance.SelectAsync(
-                    identity, tokens.Skip(1), False, TimeSpan.FromSeconds(10)).GetAwaiter().GetResult()
-                Using primary As WinFormsSingleInstance = selection.Primary
-                    probe.Add(selection.Result.ToString())
-                    If primary IsNot Nothing AndAlso scenario = "ipc-notready" Then
-                        Console.WriteLine("READY")
-                        Console.ReadLine()
-                    End If
-                End Using
-
+            Dim selection = WinFormsSingleInstance.SelectAsync(
+                identity, tokens.Skip(1), False, TimeSpan.FromSeconds(10)).GetAwaiter().GetResult()
+            probe.Add(selection.Result.ToString())
+            If selection.Primary Is Nothing Then
                 Return
             End If
 
-            Dim app As WinFormsApplication = Nothing
-            Dim ready As Action =
-                Sub()
-                    Console.WriteLine("READY")
-                    Dim listener As Task = Task.Run(
-                        Async Function()
-                            Await Console.In.ReadLineAsync()
-                            Await app.StopAsync()
-                        End Function)
-                End Sub
-            Dim builder = WinFormsApplication.CreateBuilder()
-            builder.UseHost(New HostBuilder().ConfigureServices(
-                Sub(services)
-                    If Not validation Then
-                        probe.Add("host-build")
+            Using primary As WinFormsSingleInstance = selection.Primary
+                If scenario = "ipc-secondary" OrElse scenario = "ipc-notready" Then
+                    If scenario = "ipc-notready" Then
+                        Console.WriteLine("READY")
+                        Console.ReadLine()
                     End If
 
-                    services.AddSingleton(Of IHostedService)(Function(provider) New DrainService(probe))
-                End Sub)).
-                UseApplicationContext(
-                    Function()
-                        probe.Ui("activate")
-                        Dim form As New Form With {.ShowInTaskbar = False}
-                        AddHandler form.Disposed, Sub(sender, e) probe.Ui("form-dispose")
-                        If Not validation Then
-                            AddHandler form.Shown,
-                                Sub(sender, e)
-                                    probe.Ui("shown")
-                                    probe.Post(ready)
-                                End Sub
-                        End If
-
-                        Return New ApplicationContext(form)
-                    End Function)
-            If Not validation Then
-                builder.ConfigureApplicationFeatures(
-                    Sub(features)
-                        features.Starting =
-                            Sub(sender, e)
-                                probe.Ui("starting")
-                                If scenario = "ipc-starting" Then
-                                    Console.WriteLine("READY")
-                                    Console.ReadLine()
-                                    e.Cancel = True
-                                End If
-                            End Sub
-                        features.SplashScreenFactory =
-                            Function()
-                                probe.Ui("splash")
-                                Return New WinFormsSplashScreen()
-                            End Function
-                        features.MinimumSplashDisplayTime = TimeSpan.Zero
-                    End Sub)
-            End If
-
-            Dim result As WinFormsSingleInstanceResult
-            Using owned = builder.BuildSingleInstance(
-                identity, tokens.Skip(1), False, TimeSpan.FromSeconds(10),
-                Sub(sender, request)
-                    probe.Ui("next")
-                    probe.Tokens(request.CommandLine)
-                    probe.Requests.Add(request.CommandLine.ToArray())
-                    request.BringToForeground = False
-                    If scenario = "ipc-failure" Then
-                        Throw probe.Failure
-                    End If
-                End Sub, result)
-                probe.Add(result.ToString())
-                If owned Is Nothing Then
                     Return
                 End If
 
-                Check.Require(scenario <> "ipc-startup-secondary", "Duplicate unexpectedly became primary.")
-                app = owned
+                Dim app As WinFormsApplication = Nothing
+                Dim builder = WinFormsApplication.CreateBuilder()
                 If validation Then
+                    builder.UseHost(New HostBuilder().ConfigureServices(
+                        Sub(services)
+                            services.AddSingleton(Of IHostedService)(Function(provider) New DrainService(probe))
+                        End Sub)).
+                        UseApplicationContext(
+                            Function()
+                                probe.Ui("activate")
+                                Dim form As New Form With {.ShowInTaskbar = False}
+                                AddHandler form.Disposed, Sub(sender, e) probe.Ui("form-dispose")
+                                Return New ApplicationContext(form)
+                            End Function)
+                Else
+                    builder.UseStartupForm(Of Form)()
+                End If
+
+                Using owned = builder.
+                    UseSingleInstance(
+                        primary,
+                        Sub(sender, request)
+                            probe.Ui("next")
+                            probe.Tokens(request.CommandLine)
+                            probe.Requests.Add(request.CommandLine.ToArray())
+                            request.BringToForeground = False
+                            If scenario = "ipc-failure" Then
+                                Throw probe.Failure
+                            End If
+                        End Sub).Build()
+                    app = owned
                     AddHandler app.Lifetime.ApplicationStarted,
                         Sub(sender, e)
                             probe.Post(
                                 Sub()
-                                    probe.Ui("started")
-                                    ready()
+                                    If validation Then
+                                        probe.Ui("started")
+                                    End If
+
+                                    Console.WriteLine("READY")
+                                    Dim listener As Task = Task.Run(
+                                        Async Function()
+                                            Await Console.In.ReadLineAsync()
+                                            Await app.StopAsync()
+                                        End Function)
                                 End Sub)
                         End Sub
-                End If
-
-                app.Run()
+                    app.Run()
+                End Using
             End Using
         End Sub
     End Module

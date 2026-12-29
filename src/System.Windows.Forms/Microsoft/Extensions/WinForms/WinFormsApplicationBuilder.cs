@@ -391,50 +391,6 @@ public sealed partial class WinFormsApplicationBuilder
         => Build(host: null);
 
     internal WinFormsApplication Build(IHost? host)
-        => Build(host, _singleInstance, _nextInstance);
-
-    /// <summary>
-    ///  Elects the primary before building the host or activating UI. A secondary returns no
-    ///  application, including when handoff reports NotReady; no retry or fallback is attempted.
-    /// </summary>
-    internal WinFormsApplication? BuildSingleInstance(
-        WinFormsSingleInstanceIdentity identity,
-        IEnumerable<string> arguments,
-        bool requestForeground,
-        TimeSpan timeout,
-        EventHandler<WinFormsNextInstanceRequest> nextInstance,
-        out WinFormsSingleInstanceResult result,
-        CancellationToken cancellationToken = default)
-    {
-        VerifyCanConfigure();
-        ArgumentNullException.ThrowIfNull(nextInstance);
-        if (_singleInstance is not null)
-        {
-            throw new InvalidOperationException(SR.WinFormsApplication_SingleInstanceAlreadyClaimed);
-        }
-
-        WinFormsSingleInstanceSelection selection = WinFormsSingleInstance.SelectAsync(
-            identity, arguments, requestForeground, timeout, cancellationToken).GetAwaiter().GetResult();
-        result = selection.Result;
-        if (selection.Primary is not { } primary)
-        {
-            return null;
-        }
-
-        try
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            return Build(host: null, primary, nextInstance);
-        }
-        catch
-        {
-            primary.Dispose();
-            throw;
-        }
-    }
-
-    private WinFormsApplication Build(
-        IHost? host, WinFormsSingleInstance? singleInstance, EventHandler<WinFormsNextInstanceRequest>? nextInstance)
     {
         VerifyCanConfigure();
         if (_startupForm is null && _contextFactory is null && _serviceFormFactory is null && _scopedContextFactory is null)
@@ -509,7 +465,7 @@ public sealed partial class WinFormsApplicationBuilder
         _services?.MakeReadOnly();
         try
         {
-            application.AttachSingleInstance(singleInstance, nextInstance);
+            application.AttachSingleInstance(_singleInstance, _nextInstance);
         }
         catch
         {

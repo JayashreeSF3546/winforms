@@ -231,13 +231,18 @@ internal static class Program
 
         WinFormsSingleInstanceIdentity identity = WinFormsSingleInstanceIdentity.Create(
             tokens[0], scenario == "ipc-validate-version" ? "14980-other" : "14978");
+        WinFormsSingleInstanceSelection selection = WinFormsSingleInstance.SelectAsync(
+            identity, tokens.Skip(1), false, TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+        probe.Add(selection.Result.ToString());
+        if (selection.Primary is null)
+        {
+            return;
+        }
+
+        using WinFormsSingleInstance primary = selection.Primary;
         if (scenario is "ipc-secondary" or "ipc-notready")
         {
-            WinFormsSingleInstanceSelection selection = WinFormsSingleInstance.SelectAsync(
-                identity, tokens.Skip(1), false, TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
-            using WinFormsSingleInstance? primary = selection.Primary;
-            probe.Add(selection.Result.ToString());
-            if (primary is not null && scenario == "ipc-notready")
+            if (scenario == "ipc-notready")
             {
                 Console.WriteLine("READY");
                 Console.ReadLine();
@@ -247,67 +252,26 @@ internal static class Program
         }
 
         WinFormsApplication? app = null;
-        void Ready()
-        {
-            Console.WriteLine("READY");
-            _ = Task.Run(async () =>
-            {
-                await Console.In.ReadLineAsync();
-                await app!.StopAsync();
-            });
-        }
-
         WinFormsApplicationBuilder builder = WinFormsApplication.CreateBuilder();
-        builder.UseHost(new HostBuilder().ConfigureServices(services =>
-            {
-                if (!validation)
-                {
-                    probe.Add("host-build");
-                }
-
-                services.AddSingleton<IHostedService>(_ => new DrainService(probe));
-            }))
-            .UseApplicationContext(() =>
-            {
-                probe.Ui("activate");
-                Form form = new() { ShowInTaskbar = false };
-                form.Disposed += (_, _) => probe.Ui("form-dispose");
-                if (!validation)
-                {
-                    form.Shown += (_, _) =>
-                    {
-                        probe.Ui("shown");
-                        probe.Post(Ready);
-                    };
-                }
-
-                return new ApplicationContext(form);
-            });
-        if (!validation)
+        if (validation)
         {
-            builder.ConfigureApplicationFeatures(features =>
-            {
-                features.Starting = (_, e) =>
+            builder.UseHost(new HostBuilder().ConfigureServices(
+                services => services.AddSingleton<IHostedService>(_ => new DrainService(probe))))
+                .UseApplicationContext(() =>
                 {
-                    probe.Ui("starting");
-                    if (scenario == "ipc-starting")
-                    {
-                        Console.WriteLine("READY");
-                        Console.ReadLine();
-                        e.Cancel = true;
-                    }
-                };
-                features.SplashScreenFactory = () =>
-                {
-                    probe.Ui("splash");
-                    return new WinFormsSplashScreen();
-                };
-                features.MinimumSplashDisplayTime = TimeSpan.Zero;
-            });
+                    probe.Ui("activate");
+                    Form form = new() { ShowInTaskbar = false };
+                    form.Disposed += (_, _) => probe.Ui("form-dispose");
+                    return new ApplicationContext(form);
+                });
+        }
+        else
+        {
+            builder.UseStartupForm<Form>();
         }
 
-        using WinFormsApplication? owned = builder.BuildSingleInstance(
-            identity, tokens.Skip(1), false, TimeSpan.FromSeconds(10), (_, request) =>
+        using (app = builder
+            .UseSingleInstance(primary, (_, request) =>
             {
                 probe.Ui("next");
                 probe.Tokens(request.CommandLine);
@@ -317,25 +281,24 @@ internal static class Program
                 {
                     throw probe.Failure;
                 }
-            }, out WinFormsSingleInstanceResult result);
-        probe.Add(result.ToString());
-        if (owned is null)
-        {
-            return;
-        }
-
-        Probe.Require(scenario != "ipc-startup-secondary", "Duplicate unexpectedly became primary.");
-        app = owned;
-        if (validation)
+            }).Build())
         {
             app.Lifetime.ApplicationStarted += (_, _) => probe.Post(() =>
             {
-                probe.Ui("started");
-                Ready();
-            });
-        }
+                if (validation)
+                {
+                    probe.Ui("started");
+                }
 
-        app.Run();
+                Console.WriteLine("READY");
+                _ = Task.Run(async () =>
+                {
+                    await Console.In.ReadLineAsync();
+                    await app.StopAsync();
+                });
+            });
+            app.Run();
+        }
     }
 
     /// <summary>
