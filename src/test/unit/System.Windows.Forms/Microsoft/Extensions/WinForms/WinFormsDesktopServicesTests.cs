@@ -245,6 +245,79 @@ public class WinFormsDesktopServicesTests
     }
 
     [Theory]
+    [InlineData(false, typeof(NullReferenceException))]
+    [InlineData(false, typeof(IndexOutOfRangeException))]
+    [InlineData(true, typeof(NullReferenceException))]
+    [InlineData(true, typeof(IndexOutOfRangeException))]
+    public void SplashInitialization_FaultIsReportedAfterCleanup(bool stopFirst, Type exceptionType)
+    {
+        RunOnSta(token =>
+        {
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            using Control dispatcher = new();
+            _ = dispatcher.Handle;
+            using TrackingSplash splash = new();
+            using QuietForm main = new();
+            using WinFormsSingleInstance primary = WinFormsSingleInstance.SelectAsync(
+                WinFormsSingleInstanceIdentity.Create(Guid.NewGuid().ToString(), "14977"),
+                [], false, TimeSpan.FromSeconds(5), token).GetAwaiter().GetResult().Primary!;
+            var fault = (Exception)Activator.CreateInstance(exceptionType)!;
+            Task? stopTask = null;
+            bool shown = false;
+            bool stopped = false;
+            Exception? threadException = null;
+            WinFormsApplication? app = null;
+            app = WinFormsApplication.CreateBuilder()
+                .UseStartupForm(main)
+                .UseSingleInstance(primary, static (_, _) => { })
+                .UseSplashScreen(() => splash, async cancellationToken =>
+                {
+                    if (stopFirst)
+                    {
+                        TaskCompletionSource stopping = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                        using CancellationTokenRegistration registration = cancellationToken.Register(() => stopping.SetResult());
+                        dispatcher.BeginInvoke(() => stopTask = app!.StopAsync(token));
+                        await stopping.Task.WaitAsync(token).ConfigureAwait(false);
+                    }
+
+                    throw fault;
+                }).Build();
+
+            main.Shown += (_, _) => shown = true;
+            app.Lifetime.ApplicationStopped += (_, _) => stopped = true;
+            ThreadExceptionEventHandler handler = (_, e) =>
+            {
+                threadException = e.Exception;
+                stopTask = app.StopAsync(token);
+            };
+            Application.ThreadException += handler;
+            try
+            {
+                Exception? runFailure = Record.Exception(() => app.Run(token));
+
+                Assert.Null(threadException);
+                Assert.Same(fault, runFailure);
+                Assert.False(shown);
+                Assert.True(splash.IsDisposed);
+                Assert.True(main.IsDisposed);
+                Assert.True(stopped);
+                Assert.True(primary.Completion.IsCompletedSuccessfully);
+                Task stop = stopTask ?? app.StopAsync(token);
+                Assert.Same(fault, Record.Exception(() => stop.GetAwaiter().GetResult()));
+            }
+            finally
+            {
+                Application.ThreadException -= handler;
+                primary.StopForApplicationAsync(app).GetAwaiter().GetResult();
+                if (!app.IsRunning)
+                {
+                    app.Dispose();
+                }
+            }
+        });
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void Splash_RealTimerDispatchesWithoutBlockingTheExistingPump(bool componentManager)

@@ -871,8 +871,9 @@ public sealed class WinFormsApplication : IDisposable
         {
             RequestStop();
         }
-        catch (Exception exception) when (!exception.IsCriticalException())
+        catch (Exception exception) when (initialization.IsFaulted || !exception.IsCriticalException())
         {
+            // Report initializer faults after cleanup without changing exception policy for UI work.
             RecordLifecycleFailure(exception, WinFormsLifecyclePhase.Startup);
             RequestStop();
         }
