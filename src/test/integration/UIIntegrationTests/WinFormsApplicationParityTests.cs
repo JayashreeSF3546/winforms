@@ -126,6 +126,8 @@ public sealed partial class WinFormsApplicationParityTests(ITestOutputHelper out
     [InlineData("VisualBasic", "ipc-failure", "HandlerFailed")]
     [InlineData("CSharp", "ipc-notready", "NotReady")]
     [InlineData("VisualBasic", "ipc-notready", "NotReady")]
+    [InlineData("CSharp", "ipc-splash-pending", "NotReady")]
+    [InlineData("VisualBasic", "ipc-splash-pending", "NotReady")]
     public async Task SameExecutable_ReportsActualDeliveryOutcome(string language, string scenario, string result)
     {
         RequireSupportedIdentity();
@@ -146,10 +148,16 @@ public sealed partial class WinFormsApplicationParityTests(ITestOutputHelper out
             {
                 Assert.Equal(["host-build", "Primary", "starting"], primaryEvidence.Events);
             }
+            else if (scenario == "ipc-splash-pending")
+            {
+                Assert.Equal(
+                    ["host-build", "Primary", "starting", "splash-create", "activate", "initialize"],
+                    primaryEvidence.Events);
+            }
             else
             {
                 Assert.Equal(
-                    ["host-build", "Primary", "starting", "splash-create", "activate", "shown", "next", "immutable"],
+                    ["host-build", "Primary", "starting", "splash-create", "activate", "initialize", "shown", "next", "immutable"],
                     primaryEvidence.Events);
                 Assert.Equal(s_tokens, primaryEvidence.Arguments);
             }

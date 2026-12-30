@@ -254,15 +254,20 @@ Namespace ApplicationBuilderParity.VisualBasic
                                 End Sub
                             Return New ApplicationContext(form)
                         End Function).
-                    ConfigureApplicationFeatures(
-                        Sub(features)
-                            features.MinimumSplashDisplayTime = TimeSpan.Zero
-                            features.SplashScreenFactory =
-                                Function()
-                                    probe.Ui("splash-create")
-                                    Return New WinFormsSplashScreen()
-                                End Function
-                        End Sub)
+                    UseSplashScreen(
+                        Function()
+                            probe.Ui("splash-create")
+                            Return New WinFormsSplashScreen()
+                        End Function,
+                        Function(token)
+                            probe.Add("initialize")
+                            If scenario = "ipc-splash-pending" Then
+                                signalReady()
+                                Return Task.Delay(Timeout.InfiniteTimeSpan, token)
+                            End If
+
+                            Return Task.CompletedTask
+                        End Function)
             End If
 
             Dim result As WinFormsSingleInstanceResult

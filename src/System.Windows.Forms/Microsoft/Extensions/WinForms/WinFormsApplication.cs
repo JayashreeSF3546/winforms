@@ -66,6 +66,7 @@ public sealed class WinFormsApplication : IDisposable
     private CancellationTokenSource? _activationStopping;
     private bool _activationExecuting;
     private WinFormsSplashLifetime? _splash;
+    private Task? _splashInitialization;
     private WinFormsNetworkAvailability? _network;
     private bool _startupUiReady;
 
@@ -398,13 +399,21 @@ public sealed class WinFormsApplication : IDisposable
 
                 if (!StopRequested)
                 {
+                    IEnumerable<string>? splashArguments = _features?.InitializeSplashAsync is not null
+                        ? StartupArguments ?? _features.CommandLine
+                        : _features?.CommandLine;
                     if (_features?.SplashScreenFactory is { } splashFactory
-                        && !_features.CommandLine!.Contains("/nosplash", StringComparer.Ordinal)
-                        && !_features.CommandLine!.Contains("-nosplash", StringComparer.Ordinal))
+                        && !splashArguments!.Contains("/nosplash", StringComparer.Ordinal)
+                        && !splashArguments!.Contains("-nosplash", StringComparer.Ordinal))
                     {
-                        WinFormsSplashScreen screen = splashFactory();
+                        Form screen = splashFactory();
                         ArgumentNullException.ThrowIfNull(screen);
                         WinFormsApplicationOptions.ValidateStartupForm(screen);
+                        if (_features.InitializeSplashAsync is not null && (!screen.TopLevel || screen.Visible || screen.Modal))
+                        {
+                            throw new InvalidOperationException(SR.WinFormsApplication_InvalidSplashForm);
+                        }
+
                         _splash = new WinFormsSplashLifetime(
                             screen, _features.SplashTimeProvider, _features.MinimumSplashDisplayTime,
                             _dispatcher!, RecordServiceFailure, RecordPostedServiceFailure, RequestStop);
@@ -418,8 +427,9 @@ public sealed class WinFormsApplication : IDisposable
                 if (!StopRequested)
                 {
                     ActivateStartup();
-                    if (_splash is not null && _context!.MainForm is { } mainForm
-                        && (ReferenceEquals(_splash.Screen, mainForm) || mainForm.Visible))
+                    if ((_splash is not null || _features?.InitializeSplashAsync is not null)
+                        && _context!.MainForm is { } mainForm
+                        && (ReferenceEquals(_splash?.Screen, mainForm) || mainForm.Visible))
                     {
                         throw new InvalidOperationException(SR.WinFormsApplication_SplashRequiresHiddenMainForm);
                     }
@@ -451,6 +461,7 @@ public sealed class WinFormsApplication : IDisposable
         finally
         {
             NotifyStopping();
+            CompleteSplashInitialization(reveal: false);
             CaptureFailure(() => _singleInstance?.StopForApplicationAsync(this).GetAwaiter().GetResult());
             if (_uiShutdownCallbacks is not null)
             {
@@ -764,6 +775,20 @@ public sealed class WinFormsApplication : IDisposable
     /// </summary>
     internal void ShowStartupUi()
     {
+        if (_features?.InitializeSplashAsync is { } initialize)
+        {
+            if (_splash is null)
+            {
+                StartSplashInitialization(initialize);
+            }
+            else
+            {
+                _splash.WhenMinimumElapsed(() => StartSplashInitialization(initialize));
+            }
+
+            return;
+        }
+
         if (_splash is null && _features?.NetworkAvailabilityChanged is null && _singleInstance is null)
         {
             // Preserve the existing visibility path when no feature needs the readiness signal.
@@ -788,6 +813,68 @@ public sealed class WinFormsApplication : IDisposable
                     RecordServiceFailure(exception);
                 }
             });
+        }
+    }
+
+    private void StartSplashInitialization(Func<CancellationToken, Task> initialize)
+    {
+        if (StopRequested)
+        {
+            return;
+        }
+
+        CancellationToken token = _startupCancellation.Token;
+        _splashInitialization = Task.Run(() => initialize(token), token);
+        _ = PostSplashInitializationCompletionAsync(_splashInitialization);
+    }
+
+    private async Task PostSplashInitializationCompletionAsync(Task initialization)
+    {
+        await initialization.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+
+        lock (_stateLock)
+        {
+            if (_stopRequested)
+            {
+                return;
+            }
+
+            try
+            {
+                _dispatcher!.BeginInvoke(() => CompleteSplashInitialization(reveal: true));
+            }
+            catch (Exception exception) when (!exception.IsCriticalException())
+            {
+                RecordPostedServiceFailure(exception);
+            }
+        }
+    }
+
+    private void CompleteSplashInitialization(bool reveal)
+    {
+        if (_splashInitialization is not { } initialization)
+        {
+            return;
+        }
+
+        _splashInitialization = null;
+        try
+        {
+            // Shutdown joins only the background task, never its posted UI continuation.
+            initialization.GetAwaiter().GetResult();
+            if (reveal)
+            {
+                ShowReadyUi();
+            }
+        }
+        catch (OperationCanceledException) when (initialization.IsCanceled)
+        {
+            RequestStop();
+        }
+        catch (Exception exception) when (!exception.IsCriticalException())
+        {
+            RecordLifecycleFailure(exception, WinFormsLifecyclePhase.Startup);
+            RequestStop();
         }
     }
 

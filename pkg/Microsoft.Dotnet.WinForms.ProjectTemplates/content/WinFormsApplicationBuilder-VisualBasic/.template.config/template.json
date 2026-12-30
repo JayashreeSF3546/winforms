@@ -49,6 +49,13 @@
       "defaultValue": true,
       "displayName": "Use logging"
     },
+    "UseSplashScreen": {
+      "type": "parameter",
+      "datatype": "bool",
+      "description": "Include a splash screen and asynchronous startup example.",
+      "defaultValue": false,
+      "displayName": "Use splash screen"
+    },
     "DarkMode": {
       "type": "parameter",
       "datatype": "choice",
@@ -115,7 +122,10 @@
   },
   "sources": [
     {
-      "exclude": [ "**/[Bb]in/**", "**/[Oo]bj/**", ".template.config/**/*", "**/*.filelist", "**/*.lock.json", "**/*.user" ]
+      "exclude": [ "**/[Bb]in/**", "**/[Oo]bj/**", ".template.config/**/*", "**/*.filelist", "**/*.lock.json", "**/*.user" ],
+      "modifiers": [
+        { "condition": "(!UseSplashScreen)", "exclude": [ "StartupSplash.vb" ] }
+      ]
     }
   ],
   "primaryOutputs": [

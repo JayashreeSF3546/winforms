@@ -276,15 +276,23 @@ internal static class Program
                     };
                     return new ApplicationContext(form);
                 })
-                .ConfigureApplicationFeatures(features =>
-                {
-                    features.MinimumSplashDisplayTime = TimeSpan.Zero;
-                    features.SplashScreenFactory = () =>
+                .UseSplashScreen(
+                    () =>
                     {
                         probe.Ui("splash-create");
                         return new WinFormsSplashScreen();
-                    };
-                });
+                    },
+                    token =>
+                    {
+                        probe.Add("initialize");
+                        if (scenario == "ipc-splash-pending")
+                        {
+                            SignalReady();
+                            return Task.Delay(Timeout.InfiniteTimeSpan, token);
+                        }
+
+                        return Task.CompletedTask;
+                    });
         }
 
         using (app = builder.BuildSingleInstance(

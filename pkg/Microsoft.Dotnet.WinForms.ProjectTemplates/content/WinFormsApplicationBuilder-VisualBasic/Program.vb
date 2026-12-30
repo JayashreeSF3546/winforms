@@ -35,6 +35,10 @@ Friend Module Program
             UseUnhandledExceptionMode(UnhandledExceptionMode.CatchException).
             UseVisualStyleState(VisualStyleState.ClientAndNonClientAreasEnabled)
 
+#If (UseSplashScreen) Then
+        builder.UseSplashScreen(Function() New StartupSplash(), AddressOf StartupSplash.InitializeAsync)
+#End If
+
         Using app As WinFormsApplication = builder.Build()
             app.Run()
         End Using

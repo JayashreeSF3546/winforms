@@ -4,6 +4,7 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Reflection;
+using System.Windows.Forms;
 
 namespace Microsoft.Extensions.WinForms;
 
@@ -29,7 +30,9 @@ internal sealed class WinFormsApplicationFeatures
 
     internal Func<WinFormsApplication, Func<Task>>? PrepareSettingsSave { get; set; }
 
-    internal Func<WinFormsSplashScreen>? SplashScreenFactory { get; set; }
+    internal Func<Form>? SplashScreenFactory { get; set; }
+
+    internal Func<CancellationToken, Task>? InitializeSplashAsync { get; set; }
 
     internal TimeSpan MinimumSplashDisplayTime { get; set; } = TimeSpan.FromSeconds(2);
 
@@ -60,6 +63,7 @@ internal sealed class WinFormsApplicationFeatures
             ReportFailure = ReportFailure,
             PrepareSettingsSave = PrepareSettingsSave,
             SplashScreenFactory = SplashScreenFactory,
+            InitializeSplashAsync = InitializeSplashAsync,
             MinimumSplashDisplayTime = MinimumSplashDisplayTime,
             SplashTimeProvider = SplashTimeProvider,
             ApplicationAssembly = ApplicationAssembly,

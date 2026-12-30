@@ -7189,4 +7189,7 @@ Stack trace where the illegal operation occurred was:
   <data name="WinFormsApplication_SplashRequiresHiddenMainForm" xml:space="preserve">
     <value>Splash-screen startup requires a separate, initially hidden main form.</value>
   </data>
+  <data name="WinFormsApplication_InvalidSplashForm" xml:space="preserve">
+    <value>The splash factory must return a hidden, non-modal, top-level form.</value>
+  </data>
 </root>

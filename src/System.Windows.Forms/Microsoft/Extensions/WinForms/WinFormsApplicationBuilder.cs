@@ -136,6 +136,40 @@ public sealed partial class WinFormsApplicationBuilder
     }
 
     /// <summary>
+    ///  Configures a splash screen and background initialization that must succeed before the main form is shown.
+    /// </summary>
+    /// <param name="splashFactory">Creates a fresh, hidden, top-level splash form on the application UI thread.</param>
+    /// <param name="initializeAsync">Initializes the application on a thread-pool thread without accessing UI.</param>
+    /// <returns>This builder.</returns>
+    /// <remarks>
+    ///  <para>
+    ///   Initialization starts after startup is admitted and the splash is shown. The exact /nosplash and
+    ///   -nosplash argument tokens suppress the splash, but not initialization. The main form can be
+    ///   constructed before initialization completes and must stay hidden until the builder shows it.
+    ///  </para>
+    ///  <para>
+    ///   Closing the splash or stopping the application cancels the supplied token. Initialization must
+    ///   honor cancellation and must not wait for UI dispatch or application shutdown. A canceled task
+    ///   stops startup. A faulted task stops startup and is reported by <see cref="WinFormsApplication.Run()"/>.
+    ///  </para>
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">Either argument is null.</exception>
+    /// <exception cref="InvalidOperationException">The builder cannot be configured.</exception>
+    public WinFormsApplicationBuilder UseSplashScreen(Func<Form> splashFactory, Func<CancellationToken, Task> initializeAsync)
+    {
+        ArgumentNullException.ThrowIfNull(splashFactory);
+        ArgumentNullException.ThrowIfNull(initializeAsync);
+        VerifyCanConfigure();
+
+        WinFormsApplicationFeatures features = _features ??= new();
+        features.SplashScreenFactory = splashFactory;
+        features.InitializeSplashAsync = initializeAsync;
+        features.MinimumSplashDisplayTime = TimeSpan.Zero;
+
+        return this;
+    }
+
+    /// <summary>
     ///  Selects a Generic Host builder whose host is owned by this application.
     /// </summary>
     /// <param name="hostBuilder">An unbuilt Generic Host builder.</param>

@@ -164,6 +164,87 @@ public class WinFormsDesktopServicesTests
     }
 
     [Theory]
+    [InlineData("success")]
+    [InlineData("failure")]
+    [InlineData("close")]
+    [InlineData("suppressed")]
+    public void SplashInitialization_GatesMainFormAndJoinsBackgroundWork(string outcome)
+    {
+        RunOnSta(token =>
+        {
+            using Control dispatcher = new();
+            _ = dispatcher.Handle;
+            using Form splash = new();
+            using Form main = new();
+            int owner = Environment.CurrentManagedThreadId;
+            bool suppressed = outcome == "suppressed";
+            int factories = 0;
+            bool shown = false;
+            InvalidOperationException fault = new("Initialization failed.");
+            TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            WinFormsApplicationBuilder builder = WinFormsApplication.CreateBuilder()
+                .UseStartupForm(main)
+                .ConfigureApplicationFeatures(features => features.CommandLine = suppressed ? ["-nosplash"] : []);
+            using WinFormsApplication app = builder.UseSplashScreen(
+                () =>
+                {
+                    Environment.CurrentManagedThreadId.Should().Be(owner);
+                    factories++;
+                    return splash;
+                },
+                async cancellationToken =>
+                {
+                    Environment.CurrentManagedThreadId.Should().NotBe(owner);
+                    dispatcher.BeginInvoke(() =>
+                    {
+                        try
+                        {
+                            splash.Visible.Should().Be(!suppressed);
+                            main.Visible.Should().BeFalse();
+                            if (outcome == "close")
+                            {
+                                splash.Close();
+                            }
+                            else
+                            {
+                                release.SetResult();
+                            }
+                        }
+                        catch (Exception exception)
+                        {
+                            release.TrySetException(exception);
+                        }
+                    });
+                    await release.Task.WaitAsync(cancellationToken);
+                    if (outcome == "failure")
+                    {
+                        throw fault;
+                    }
+                }).Build();
+
+            main.Shown += (_, _) =>
+            {
+                shown = true;
+                splash.IsDisposed.Should().Be(!suppressed);
+                main.Close();
+            };
+
+            if (outcome == "failure")
+            {
+                Assert.Same(fault, Assert.Throws<InvalidOperationException>(() => app.Run(token)));
+            }
+            else
+            {
+                app.Run(token);
+            }
+
+            factories.Should().Be(suppressed ? 0 : 1);
+            shown.Should().Be(outcome is "success" or "suppressed");
+            splash.IsDisposed.Should().Be(!suppressed);
+        });
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void Splash_RealTimerDispatchesWithoutBlockingTheExistingPump(bool componentManager)

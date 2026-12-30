@@ -55,6 +55,23 @@ Configure builder -> Build (freeze feature options, snapshot selected assembly m
 
 ### Exact splash semantics and limits
 
+The public, opt-in `UseSplashScreen(Func<Form>, Func<CancellationToken, Task>)` path
+uses the same splash lifetime and root message loop, without a minimum display
+timer. After admission and `Starting`, it shows the splash on the owning UI thread
+and runs initialization on the thread pool. The main form may be constructed first
+but remains hidden. On success the runner disposes the splash before showing the
+main form. A fault follows the existing `Run` startup failure path; a canceled
+task stops startup without revealing the main form. Closing the splash or stopping
+the application cancels the startup token, and cleanup waits for the background
+work before releasing application resources. Keep initialization independent of
+the UI thread and honor cancellation. Exact `/nosplash` and `-nosplash` arguments
+hide only the splash; initialization still gates reveal.
+
+The C# and VB Builder project templates opt into this flow with
+`dotnet new winforms-builder --use-splash-screen`; their default output is unchanged.
+
+The following notes describe the existing internal, timer-only path:
+
 - `SplashScreenFactory : Func<WinFormsSplashScreen>` is optional. No factory means no splash,
   timer, or minimum gate. Factory invocation is after successful `Starting`, unlike legacy VB's
   earlier initialization splash. A canceled `Starting` never constructs a splash.

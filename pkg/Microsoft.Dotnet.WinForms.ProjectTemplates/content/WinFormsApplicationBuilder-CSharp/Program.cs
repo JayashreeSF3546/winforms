@@ -37,6 +37,10 @@ internal static class Program
             .UseUnhandledExceptionMode(UnhandledExceptionMode.CatchException)
             .UseVisualStyleState(VisualStyleState.ClientAndNonClientAreasEnabled);
 
+#if (UseSplashScreen)
+        builder.UseSplashScreen(() => new StartupSplash(), StartupSplash.InitializeAsync);
+#endif
+
         using WinFormsApplication app = builder.Build();
         app.Run();
     }

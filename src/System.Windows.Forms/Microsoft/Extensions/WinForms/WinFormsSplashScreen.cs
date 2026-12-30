@@ -23,7 +23,7 @@ internal class WinFormsSplashScreen : Form
 ///  </para>
 /// </remarks>
 internal sealed class WinFormsSplashLifetime(
-    WinFormsSplashScreen screen,
+    Form screen,
     TimeProvider clock,
     TimeSpan minimum,
     Control dispatcher,
