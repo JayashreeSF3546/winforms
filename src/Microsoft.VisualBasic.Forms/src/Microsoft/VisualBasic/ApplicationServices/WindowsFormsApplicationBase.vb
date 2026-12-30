@@ -3,7 +3,6 @@
 
 Imports System.Collections.ObjectModel
 Imports System.ComponentModel
-Imports System.Diagnostics.CodeAnalysis
 Imports System.IO.Pipes
 Imports System.Reflection
 Imports System.Runtime.CompilerServices
@@ -11,7 +10,6 @@ Imports System.Runtime.InteropServices
 Imports System.Security
 Imports System.Threading
 Imports System.Windows.Forms
-Imports System.Windows.Forms.Analyzers.Diagnostics
 
 Imports VbUtils = Microsoft.VisualBasic.CompilerServices.ExceptionUtils
 
@@ -64,10 +62,17 @@ Namespace Microsoft.VisualBasic.ApplicationServices
         Private ReadOnly _splashLock As New Object
 
         Private _appSynchronizationContext As SynchronizationContext
+        Private _startupNextInstanceSynchronizationContext As SynchronizationContext
 
         ' The ColorMode (Classic/Light, System, Dark) the user assigned to the ApplyApplicationsDefault event.
         ' Note: We aim to expose this to the App Designer in later runtime/VS versions.
         Private _colorMode As SystemColorMode = SystemColorMode.Classic
+
+        ' The FormRevealMode the user assigned to the ApplyApplicationsDefault event.
+        Private _formRevealMode As FormRevealMode = FormRevealMode.Classic
+
+        ' The VisualStylesMode (renderer version) the user assigned to the ApplyApplicationDefaults event.
+        Private _visualStylesMode As VisualStylesMode = VisualStylesMode.Classic
 
         ' We only need to show the splash screen once.
         ' Protect the user from himself if they are overriding our app model.
@@ -168,6 +173,7 @@ Namespace Microsoft.VisualBasic.ApplicationServices
             ' When the startup form gets created, WinForms is going to push our context into the previous context
             ' and then restore it when Application.Run() exits.
             _appSynchronizationContext = AsyncOperationManager.SynchronizationContext
+            _startupNextInstanceSynchronizationContext = _appSynchronizationContext
         End Sub
 
         ''' <summary>
@@ -197,6 +203,39 @@ Namespace Microsoft.VisualBasic.ApplicationServices
             End Get
             Set(value As SystemColorMode)
                 _colorMode = value
+            End Set
+        End Property
+
+        ''' <summary>
+        '''  Gets or sets the <see cref="FormRevealMode"/> for the Application.
+        ''' </summary>
+        ''' <value>
+        '''  The <see cref="FormRevealMode"/> that newly created top-level forms use by
+        '''  default.
+        ''' </value>
+        <EditorBrowsable(EditorBrowsableState.Never)>
+        Protected Property FormRevealMode As FormRevealMode
+            Get
+                Return _formRevealMode
+            End Get
+            Set(value As FormRevealMode)
+                _formRevealMode = value
+            End Set
+        End Property
+
+        ''' <summary>
+        '''  Gets or sets the <see cref="VisualStylesMode"/> (renderer version) for the application.
+        ''' </summary>
+        ''' <value>
+        '''  The <see cref="VisualStylesMode"/> that the application uses to render its controls.
+        ''' </value>
+        <EditorBrowsable(EditorBrowsableState.Never)>
+        Protected Property VisualStylesMode As VisualStylesMode
+            Get
+                Return _visualStylesMode
+            End Get
+            Set(value As VisualStylesMode)
+                _visualStylesMode = value
             End Set
         End Property
 
@@ -639,9 +678,8 @@ Namespace Microsoft.VisualBasic.ApplicationServices
                     MainForm.Invoke(handleNextInstance)
                 Else
                     ' Otherwise, we need to make sure that we are on the thread
-                    ' provided by the SynchronizationContext.
-                    AsyncOperationManager.
-                        SynchronizationContext.
+                    ' provided by the application's captured SynchronizationContext.
+                    Volatile.Read(_startupNextInstanceSynchronizationContext).
                         Send(Sub() handleNextInstance(), Nothing)
                 End If
             Catch ex As Exception When Not invoked
@@ -734,7 +772,7 @@ Namespace Microsoft.VisualBasic.ApplicationServices
             '    in a derived class and setting `MyBase.MinimumSplashScreenDisplayTime` there.
             '    We are picking this (probably) changed value up, and pass it to the ApplyDefaultsEvents
             '    where it could be modified (again). So event wins over Override over default value (2 seconds).
-            ' b) We feed the defaults for HighDpiMode, ColorMode, VisualStylesMode to the EventArgs.
+            ' b) We feed the defaults for HighDpiMode, ColorMode, FormRevealMode to the EventArgs.
             '    With the introduction of the HighDpiMode property, we changed Project System the chance to reflect
             '    those default values in the App Designer UI and have it code-generated based on a modified
             '    Application.myapp, which would result it to be set in the derived constructor.
@@ -746,7 +784,9 @@ Namespace Microsoft.VisualBasic.ApplicationServices
             Dim applicationDefaultsEventArgs As New ApplyApplicationDefaultsEventArgs(
                 MinimumSplashScreenDisplayTime,
                 HighDpiMode,
-                ColorMode) With
+                ColorMode,
+                FormRevealMode,
+                VisualStylesMode) With
             {
                 .MinimumSplashScreenDisplayTime = MinimumSplashScreenDisplayTime
             }
@@ -762,9 +802,12 @@ Namespace Microsoft.VisualBasic.ApplicationServices
             ' This creates the native window, and that means, we can no longer apply a different Default Font.
             ' So, this is the earliest point in time to set the AsyncOperationManager's SyncContext.
             AsyncOperationManager.SynchronizationContext = New WindowsFormsSynchronizationContext()
+            Volatile.Write(_startupNextInstanceSynchronizationContext, AsyncOperationManager.SynchronizationContext)
 
             _highDpiMode = applicationDefaultsEventArgs.HighDpiMode
             _colorMode = applicationDefaultsEventArgs.ColorMode
+            _formRevealMode = applicationDefaultsEventArgs.FormRevealMode
+            _visualStylesMode = applicationDefaultsEventArgs.VisualStylesMode
 
             ' Then, it's applying what we got back as HighDpiMode.
             Dim dpiSetResult As Boolean = Application.SetHighDpiMode(_highDpiMode)
@@ -780,7 +823,10 @@ Namespace Microsoft.VisualBasic.ApplicationServices
                 Application.EnableVisualStyles()
             End If
 
+            Application.SetDefaultVisualStylesMode(_visualStylesMode)
+
             Application.SetColorMode(_colorMode)
+            Application.SetDefaultFormRevealMode(_formRevealMode)
 
             ' We'll handle "/nosplash" for you.
             If Not (commandLineArgs.Contains("/nosplash") OrElse Me.CommandLineArgs.Contains("-nosplash")) Then
@@ -1051,6 +1097,7 @@ Namespace Microsoft.VisualBasic.ApplicationServices
                     ' This is the instance that subsequent instances will attach to.
                     Using pipeServer
                         Dim tokenSource As New CancellationTokenSource()
+                        Volatile.Write(_startupNextInstanceSynchronizationContext, AsyncOperationManager.SynchronizationContext)
 #Disable Warning BC42358 ' Call is not awaited.
                         WaitForClientConnectionsAsync(
                             pipeServer,

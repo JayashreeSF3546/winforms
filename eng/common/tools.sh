@@ -1,5 +1,15 @@
 #!/usr/bin/env bash
 
+# Normalizes the value of a boolean build argument. Accepts 1/0 in addition to true/false so that
+# the same value works with the PowerShell scripts, whose [bool] parameters only bind 1/0.
+function NormalizeBoolArg {
+  case "${1:-}" in
+    1) echo true ;;
+    0) echo false ;;
+    *) echo "${1:-}" ;;
+  esac
+}
+
 # Initialize variables if they aren't already defined.
 
 # CI mode - set to true on CI server for PR validation build or official build.
@@ -7,6 +17,16 @@ ci=${ci:-false}
 
 # Build mode
 source_build=${source_build:-false}
+
+# Set to true to use the pipelines logger which will enable Azure logging output.
+# https://github.com/Microsoft/azure-pipelines-tasks/blob/master/docs/authoring/commands.md
+# This flag is meant as a temporary opt-in for the feature while validating it across
+# our consumers. It will be deleted in the future.
+if [[ "$ci" == true ]]; then
+  pipelines_log=${pipelines_log:-true}
+else
+  pipelines_log=${pipelines_log:-false}
+fi
 
 # Build configuration. Common values include 'Debug' and 'Release', but the repository may use other names.
 configuration=${configuration:-'Debug'}
@@ -33,17 +53,24 @@ restore=${restore:-true}
 verbosity=${verbosity:-'minimal'}
 
 # Set to true to reuse msbuild nodes. Recommended to not reuse on CI.
+node_reuse=$(NormalizeBoolArg "${node_reuse:-}")
 if [[ "$ci" == true ]]; then
   node_reuse=${node_reuse:-false}
 else
   node_reuse=${node_reuse:-true}
 fi
 
+# Set to true to build with MSBuild's multi-threaded mode (-mt). Enabled by default for both local and CI builds.
+msbuild_multi_threaded=$(NormalizeBoolArg "${msbuild_multi_threaded:-}")
+msbuild_multi_threaded=${msbuild_multi_threaded:-true}
+
 # Configures warning treatment in msbuild.
+warn_as_error=$(NormalizeBoolArg "${warn_as_error:-}")
 warn_as_error=${warn_as_error:-true}
 
 # Specifies semi-colon delimited list of warning codes that should not be treated as errors.
-warn_not_as_error=${warn_not_as_error:-''}
+# Defaults to NuGet Audit warning codes NU1901-NU1904.
+warn_not_as_error="${warn_not_as_error:-NU1901;NU1902;NU1903;NU1904}"
 
 # True to attempt using .NET Core already that meets requirements specified in global.json
 # installed on the machine instead of downloading one.
@@ -67,6 +94,8 @@ runtime_source_feed_key=${runtime_source_feed_key:-''}
 
 # True when the build is running within the VMR.
 from_vmr=${from_vmr:-false}
+
+disable_pipeline_set_result=${disable_pipeline_set_result:-false}
 
 # Resolve any symlinks in the given path.
 function ResolvePath {
@@ -101,6 +130,105 @@ function ReadGlobalVersion {
   fi
 }
 
+# Reads the .NET SDK version to install from global.json: 'tools.dotnet' if specified, otherwise 'sdk.version'.
+# Also sets _ReadGlobalJsonSdkVersion to 'sdk.version', or to an empty string if it isn't specified.
+function ReadDotNetSdkVersion {
+  _ReadDotNetSdkVersion=""
+  _ReadGlobalJsonSdkVersion=""
+  local tools_dotnet_version=""
+
+  if command -v jq &> /dev/null; then
+    tools_dotnet_version="$(jq -r '.tools.dotnet // empty' "$global_json_file")"
+    _ReadGlobalJsonSdkVersion="$(jq -r '.sdk.version // empty' "$global_json_file")"
+  else
+    local global_json
+    global_json="$(cat "$global_json_file")"
+    # Matches "sdk": { ... "version": "<value>" }. Quoted strings are consumed as a whole so that braces
+    # inside them (e.g. in "errorMessage") don't end the sdk object. The version is the third capture group.
+    local sdk_version_regex='"sdk"[[:space:]]*:[[:space:]]*[{]([^"}]|"([^"\\]|\\.)*")*"version"[[:space:]]*:[[:space:]]*"([^"]+)"'
+    if [[ "$global_json" =~ \"dotnet\"[[:space:]\:]*\"([^\"]+) ]]; then
+      tools_dotnet_version=${BASH_REMATCH[1]}
+    fi
+    if [[ "$global_json" =~ $sdk_version_regex ]]; then
+      _ReadGlobalJsonSdkVersion=${BASH_REMATCH[3]}
+    fi
+  fi
+
+  _ReadDotNetSdkVersion=${tools_dotnet_version:-$_ReadGlobalJsonSdkVersion}
+
+  if [[ -z "$_ReadDotNetSdkVersion" ]]; then
+    Write-PipelineTelemetryError -category 'InitializeToolset' "Error: /global.json must specify 'tools.dotnet' or 'sdk.version'."
+    ExitWithExitCode 1
+  fi
+}
+
+# Sets _GetDotNetSdkRoot to the dotnet root to use if a .NET SDK that satisfies global.json is installed, otherwise to an
+# empty string. That is the given root if it contains the exact version to install. Otherwise, if global.json specifies
+# 'sdk.version', the dotnet host in that root resolves a compatible SDK according to 'sdk.version', 'sdk.rollForward',
+# 'sdk.allowPrerelease' and 'sdk.paths' (https://learn.microsoft.com/dotnet/core/tools/global-json), so that the host's
+# resolution logic doesn't need to be replicated here, and it's set to the dotnet root containing that SDK.
+# Requires ReadDotNetSdkVersion to have been called.
+function GetDotNetSdkRoot {
+  local dotnet_root=$1
+  _GetDotNetSdkRoot=""
+
+  # Check for the exact version first to avoid the cost of starting the dotnet host.
+  if [[ -d "$dotnet_root/sdk/$_ReadDotNetSdkVersion" ]]; then
+    _GetDotNetSdkRoot="$dotnet_root"
+    return 0
+  fi
+
+  # Without 'sdk.version' the host accepts any SDK, which would ignore the version pinned by 'tools.dotnet'.
+  if [[ -z "$_ReadGlobalJsonSdkVersion" || ! -x "$dotnet_root/dotnet" ]]; then
+    return 0
+  fi
+
+  # The host runs from the repo root to use its global.json, so a relative dotnet root must be made absolute first.
+  local dotnet_path
+  dotnet_path="$(cd "$dotnet_root" && pwd)/dotnet" || return 0
+
+  # 'dotnet --version' prints the SDK version that the host resolves, or fails if there's none.
+  local resolved_version
+  resolved_version=$(cd "$repo_root" && "$dotnet_path" --version 2> /dev/null) || return 0
+  resolved_version=${resolved_version//[[:space:]]/}
+  if [[ -z "$resolved_version" ]]; then
+    return 0
+  fi
+
+  if [[ -d "$dotnet_root/sdk/$resolved_version" ]]; then
+    _GetDotNetSdkRoot="$dotnet_root"
+    return 0
+  fi
+
+  # Otherwise, the host resolved the SDK from another location in 'sdk.paths'. Runtimes from 'tools.runtimes' are
+  # installed into the dotnet root, so it must contain the SDK.
+  if [[ $global_json_has_runtimes == true ]]; then
+    return 0
+  fi
+
+  # 'dotnet --list-sdks' prints '<version> [<dotnet root>/sdk]' for the SDKs in all 'sdk.paths' locations.
+  local sdks line sdk_root sdk_root_version
+  sdks=$(cd "$repo_root" && "$dotnet_path" --list-sdks 2> /dev/null) || return 0
+  while IFS= read -r line; do
+    line=${line%$'\r'}
+    if [[ "$line" == "$resolved_version ["*"]" ]]; then
+      # Switch to the dotnet executable in that location if it resolves the same SDK, otherwise keep using the one
+      # that resolved the SDK from there.
+      sdk_root=${line#"$resolved_version ["}
+      sdk_root=${sdk_root%]}
+      sdk_root=${sdk_root%[/\\]sdk}
+      _GetDotNetSdkRoot="$dotnet_root"
+      if [[ -x "$sdk_root/dotnet" ]]; then
+        sdk_root_version=$(cd "$repo_root" && "$sdk_root/dotnet" --version 2> /dev/null) || sdk_root_version=""
+        if [[ "${sdk_root_version//[[:space:]]/}" == "$resolved_version" ]]; then
+          _GetDotNetSdkRoot="$sdk_root"
+        fi
+      fi
+      return 0
+    fi
+  done <<< "$sdks"
+}
+
 function InitializeDotNetCli {
   if [[ -n "${_InitializeDotNetCli:-}" ]]; then
     return
@@ -116,12 +244,6 @@ function InitializeDotNetCli {
     export DOTNET_CLI_TELEMETRY_OPTOUT=1
   fi
 
-  # Keep repo builds isolated from machine-installed SDK state and workload advertising.
-  # This avoids preview SDK builds picking up mismatched workloads on CI images.
-  export DOTNET_MULTILEVEL_LOOKUP=0
-  export DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1
-  export DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE=1
-
   # LTTNG is the logging infrastructure used by Core CLR. Need this variable set
   # so it doesn't output warnings to the console.
   export LTTNG_HOME="$HOME"
@@ -135,15 +257,18 @@ function InitializeDotNetCli {
     fi
   fi
 
-  ReadGlobalVersion "dotnet"
-  local dotnet_sdk_version=$_ReadGlobalVersion
+  ReadDotNetSdkVersion
+  local dotnet_sdk_version=$_ReadDotNetSdkVersion
   local dotnet_root=""
 
-  # Use dotnet installation specified in DOTNET_INSTALL_DIR if it contains the required SDK version,
+  # Use dotnet installation specified in DOTNET_INSTALL_DIR if it has an SDK that satisfies global.json,
   # otherwise install the dotnet CLI and SDK to repo local .dotnet directory to avoid potential permission issues.
-  if [[ $global_json_has_runtimes == false && -n "${DOTNET_INSTALL_DIR:-}" && -d "$DOTNET_INSTALL_DIR/sdk/$dotnet_sdk_version" ]]; then
-    dotnet_root="$DOTNET_INSTALL_DIR"
-  else
+  if [[ $global_json_has_runtimes == false && -n "${DOTNET_INSTALL_DIR:-}" ]]; then
+    GetDotNetSdkRoot "$DOTNET_INSTALL_DIR"
+    dotnet_root="$_GetDotNetSdkRoot"
+  fi
+
+  if [[ -z "$dotnet_root" ]]; then
     if [[ -n "${DOTNET_GLOBAL_INSTALL_DIR:-}" ]]; then
       dotnet_root="$DOTNET_GLOBAL_INSTALL_DIR"
     else
@@ -152,24 +277,24 @@ function InitializeDotNetCli {
 
     export DOTNET_INSTALL_DIR="$dotnet_root"
 
-    if [[ ! -d "$DOTNET_INSTALL_DIR/sdk/$dotnet_sdk_version" ]]; then
-      if [[ "$install" == true ]]; then
-        InstallDotNetSdk "$dotnet_root" "$dotnet_sdk_version"
-      else
-        Write-PipelineTelemetryError -category 'InitializeToolset' "Unable to find dotnet with SDK version '$dotnet_sdk_version'"
-        ExitWithExitCode 1
-      fi
+    GetDotNetSdkRoot "$dotnet_root"
+    if [[ -n "$_GetDotNetSdkRoot" ]]; then
+      dotnet_root="$_GetDotNetSdkRoot"
+    elif [[ "$install" == true ]]; then
+      InstallDotNetSdk "$dotnet_root" "$dotnet_sdk_version"
+    else
+      Write-PipelineTelemetryError -category 'InitializeToolset' "Unable to find dotnet with SDK version '$dotnet_sdk_version'"
+      ExitWithExitCode 1
     fi
   fi
+
+  export DOTNET_INSTALL_DIR="$dotnet_root"
 
   # Add dotnet to PATH. This prevents any bare invocation of dotnet in custom
   # build steps from using anything other than what we've downloaded.
   Write-PipelinePrependPath -path "$dotnet_root"
 
   Write-PipelineSetVariable -name "DOTNET_NOLOGO" -value "1"
-  Write-PipelineSetVariable -name "DOTNET_MULTILEVEL_LOOKUP" -value "0"
-  Write-PipelineSetVariable -name "DOTNET_SKIP_FIRST_TIME_EXPERIENCE" -value "1"
-  Write-PipelineSetVariable -name "DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE" -value "1"
 
   # return value
   _InitializeDotNetCli="$dotnet_root"
@@ -362,6 +487,15 @@ function GetDotNetInstallScript {
 }
 
 function InitializeBuildTool {
+  # Allow a caller (e.g. a bootstrap script running out-of-proc) to inject the build tool via
+  # environment variables instead of the in-proc _InitializeBuildTool variable. Only the tool path and
+  # command are consumed by the MSBuild function below, so those are all that's needed.
+  if [[ -n "${_BuildToolPath:-}" ]]; then
+    _InitializeBuildTool="$_BuildToolPath"
+    _InitializeBuildToolCommand="$_BuildToolCommand"
+    return
+  fi
+
   if [[ -n "${_InitializeBuildTool:-}" ]]; then
     return
   fi
@@ -373,7 +507,7 @@ function InitializeBuildTool {
   _InitializeBuildToolCommand="msbuild"
 }
 
-function GetNuGetPackageCachePath {
+function InitializeNuGetPackageCachePath {
   if [[ -z ${NUGET_PACKAGES:-} ]]; then
     if [[ "$use_global_nuget_cache" == true ]]; then
       export NUGET_PACKAGES="$HOME/.nuget/packages/"
@@ -383,7 +517,7 @@ function GetNuGetPackageCachePath {
   fi
 
   # return value
-  _GetNuGetPackageCachePath=$NUGET_PACKAGES
+  _InitializeNuGetPackageCachePath=$NUGET_PACKAGES
 }
 
 function InitializeNativeTools() {
@@ -404,8 +538,6 @@ function InitializeToolset {
   if [[ -n "${_InitializeToolset:-}" ]]; then
     return
   fi
-
-  GetNuGetPackageCachePath
 
   ReadGlobalVersion "Microsoft.DotNet.Arcade.Sdk"
 
@@ -429,12 +561,12 @@ function InitializeToolset {
     ExitWithExitCode 2
   fi
 
-  local download_args=("package" "download" "Microsoft.DotNet.Arcade.Sdk@$toolset_version" "--verbosity" "minimal" "--prerelease" "--output" "$_GetNuGetPackageCachePath")
+  local download_args=("package" "download" "Microsoft.DotNet.Arcade.Sdk@$toolset_version" "--verbosity" "minimal" "--prerelease" "--output" "$_InitializeNuGetPackageCachePath")
   local nuget_config="${NUGET_CONFIG:-}"
   if [[ -z "$nuget_config" ]]; then
     # Search for any variation of nuget.config in the RepoRoot
     local found_config
-    found_config=$(find "$repo_root" -maxdepth 1 -type f -iname "nuget.config" -print -quit)
+    found_config=$(find "$repo_root" -maxdepth 1 -type f -iname nuget.config | head -n 1)
 
     if [[ -n "$found_config" ]]; then
       nuget_config="$found_config"
@@ -444,9 +576,18 @@ function InitializeToolset {
   if [[ -n "$nuget_config" ]]; then
     download_args+=("--configfile" "$nuget_config")
   fi
-  DotNet "${download_args[@]}"
 
-  local package_dir="$_GetNuGetPackageCachePath/microsoft.dotnet.arcade.sdk/$toolset_version"
+  # 'dotnet package download' fails outright if any source in the repo's NuGet.config is
+  # unavailable (for example a transport feed that was decommissioned after a release). The
+  # Arcade SDK is always published to the public dotnet-eng feed, so if the config-driven
+  # download fails, retry once against that feed directly (which ignores the other sources)
+  # before giving up, so a single dead source doesn't block the build.
+  if ! DotNet true "${download_args[@]}"; then
+    echo "Restoring the Arcade SDK from the configured sources failed; retrying from the public dotnet-eng feed."
+    DotNet "${download_args[@]}" --source "https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet-eng/nuget/v3/index.json"
+  fi
+
+  local package_dir="$_InitializeNuGetPackageCachePath/microsoft.dotnet.arcade.sdk/$toolset_version"
 
   if [[ ! -d "$package_dir/toolset" ]]; then
     Write-PipelineTelemetryError -category 'InitializeToolset' "Arcade SDK package does not contain a toolset folder: $package_dir"
@@ -468,7 +609,7 @@ function InitializeToolset {
 }
 
 function ExitWithExitCode {
-  if [[ "$ci" == true && "$prepare_machine" == true ]]; then
+  if [[ "$prepare_machine" == true ]]; then
     StopProcesses
   fi
   exit $1
@@ -477,11 +618,21 @@ function ExitWithExitCode {
 function StopProcesses {
   echo "Killing running build processes..."
   pkill -9 "dotnet" || true
-  pkill -9 "vbcscompiler" || true
+  pkill -9 -i -x VBCSCompiler || true
+  pkill -9 -i -x MSBuild || true
   return 0
 }
 
 function DotNet {
+  # When the first argument is 'true' or 'false' it controls the exit behavior on failure:
+  # 'true' returns the dotnet exit code to the caller (so it can implement its own fallback),
+  # while the default terminates the script. Any other first argument is treated as a dotnet argument.
+  local ignore_failure=false
+  if [[ "$1" == 'true' || "$1" == 'false' ]]; then
+    ignore_failure="$1"
+    shift
+  fi
+
   InitializeDotNetCli $restore
 
   local dotnet_path="$_InitializeDotNetCli/dotnet"
@@ -490,9 +641,14 @@ function DotNet {
 
   "$dotnet_path" "$@" || {
     local exit_code=$?
+
+    if [[ "$ignore_failure" == true ]]; then
+      return $exit_code
+    fi
+
     echo "dotnet command failed with exit code $exit_code. Check errors above."
 
-    if [[ "$ci" == true && -n ${SYSTEM_TEAMPROJECT:-} && "$from_vmr" != true ]]; then
+    if [[ "$ci" == true && -n ${SYSTEM_TEAMPROJECT:-} && "$from_vmr" != true && "$disable_pipeline_set_result" != true ]]; then
       Write-PipelineSetResult -result "Failed" -message "dotnet command execution failed."
       ExitWithExitCode 0
     else
@@ -502,32 +658,29 @@ function DotNet {
 }
 
 function MSBuild {
-  local args=( "$@" )
-
-  if [[ "$ci" == true ]]; then
-    export NUGET_PLUGIN_HANDSHAKE_TIMEOUT_IN_SECONDS=20
-    export NUGET_PLUGIN_REQUEST_TIMEOUT_IN_SECONDS=20
-    Write-PipelineSetVariable -name "NUGET_PLUGIN_HANDSHAKE_TIMEOUT_IN_SECONDS" -value "20"
-    Write-PipelineSetVariable -name "NUGET_PLUGIN_REQUEST_TIMEOUT_IN_SECONDS" -value "20"
-  fi
-
-  MSBuild-Core "${args[@]}"
-}
-
-function MSBuild-Core {
   if [[ "$ci" == true ]]; then
     if [[ "$binary_log" != true && "$exclude_ci_binary_log" != true ]]; then
-      Write-PipelineTelemetryError -category 'Build'  "Binary log must be enabled in CI build, or explicitly opted-out from with the -noBinaryLog switch."
-      ExitWithExitCode 1
-    fi
-
-    if [[ "$node_reuse" == true ]]; then
-      Write-PipelineTelemetryError -category 'Build'  "Node reuse must be disabled in CI build."
+      Write-PipelineTelemetryError -category 'Build'  "Binary log must be enabled in CI build, or explicitly opted-out from with the --excludeCIBinarylog switch."
       ExitWithExitCode 1
     fi
   fi
 
   InitializeBuildTool
+
+  local logger_switch=()
+  if [[ "$pipelines_log" == true ]]; then
+    InitializeToolset
+
+    local toolset_dir="${_InitializeToolset%/*}"
+    local selectedPath="$toolset_dir/net/Microsoft.DotNet.ArcadeLogging.dll"
+
+    # Only inject the logger when it's present. A last-known-good Arcade used to bootstrap
+    # the build may not ship the logger yet, so its absence must not be a hard error.
+    # Specify the logger type explicitly so loading is deterministic.
+    if [[ -f "$selectedPath" ]]; then
+      logger_switch=("-logger:Microsoft.DotNet.ArcadeLogging.PipelinesLogger,$selectedPath")
+    fi
+  fi
 
   local warnaserror_switch=""
   if [[ $warn_as_error == true ]]; then
@@ -544,8 +697,8 @@ function MSBuild-Core {
       echo "Build failed with exit code $exit_code. Check errors above."
 
       # When running on Azure Pipelines, override the returned exit code to avoid double logging.
-      # Skip this when the build is a child of the VMR build.
-      if [[ "$ci" == true && -n ${SYSTEM_TEAMPROJECT:-} && "$from_vmr" != true ]]; then
+      # Skip this when the build is a child of the VMR build, or when -disablePipelineSetResult is set so the real exit code propagates.
+      if [[ "$ci" == true && -n ${SYSTEM_TEAMPROJECT:-} && "$from_vmr" != true && "$disable_pipeline_set_result" != true ]]; then
         Write-PipelineSetResult -result "Failed" -message "msbuild execution failed."
         # Exiting with an exit code causes the azure pipelines task to log yet another "noise" error
         # The above Write-PipelineSetResult will cause the task to be marked as failure without adding yet another error
@@ -556,23 +709,23 @@ function MSBuild-Core {
     }
   }
 
-  # Add -mt flag for MSBuild multithreaded mode if enabled via environment variable
+  # Build with MSBuild's multi-threaded mode.
   local mt_switch=""
-  if [[ "${MSBUILD_MT_ENABLED:-}" == "1" ]]; then
+  if [[ "$msbuild_multi_threaded" == true ]]; then
     mt_switch="-mt"
   fi
 
   local warnnotaserror_switch=""
   if [[ -n "$warn_not_as_error" && "$warn_as_error" == true ]]; then
-    warnnotaserror_switch="/warnnotaserror:$warn_not_as_error /p:AdditionalWarningsNotAsErrors=$warn_not_as_error"
+    warnnotaserror_switch="/warnnotaserror:$warn_not_as_error /p:AdditionalWarningsNotAsErrors=${warn_not_as_error//;/%3B}"
   fi
 
-  local workload_resolver_switch=""
-  if [[ "$ci" == true && -n "${_InitializeBuildToolCommand:-}" ]]; then
-    workload_resolver_switch="/p:MSBuildEnableWorkloadResolver=false"
+  local restore_switch=""
+  if [[ "$restore" == true ]]; then
+    restore_switch="/restore"
   fi
 
-  RunBuildTool "$_InitializeBuildToolCommand" /m /nologo /clp:Summary /v:$verbosity /nr:$node_reuse $warnaserror_switch $mt_switch $warnnotaserror_switch $workload_resolver_switch /p:TreatWarningsAsErrors=$warn_as_error /p:ContinuousIntegrationBuild=$ci "$@"
+  RunBuildTool "$_InitializeBuildToolCommand" $restore_switch /m /nologo /clp:Summary /v:$verbosity /nr:$node_reuse $warnaserror_switch $mt_switch $warnnotaserror_switch ${logger_switch[@]+"${logger_switch[@]}"} /p:TreatWarningsAsErrors=$warn_as_error /p:ContinuousIntegrationBuild=$ci "$@"
 }
 
 function GetDarc {
@@ -663,3 +816,6 @@ fi
 if [[ -n "${useInstalledDotNetCli:-}" ]]; then
   use_installed_dotnet_cli="$useInstalledDotNetCli"
 fi
+
+# Initialize the nuget package cache vars
+InitializeNuGetPackageCachePath

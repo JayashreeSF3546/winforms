@@ -17,6 +17,787 @@ public partial class TextBoxBaseTests
 {
     private static readonly int s_preferredHeight = Control.DefaultFont.Height + SystemInformation.BorderSize.Height * 4 + 3;
 
+    [WinFormsTheory]
+    [InlineData(typeof(TextBox))]
+    [InlineData(typeof(MaskedTextBox))]
+    [InlineData(typeof(RichTextBox))]
+    public void TextBoxBase_ModernVisualStyles_DrawToBitmapIncludesRoundedChrome(Type controlType)
+    {
+        using Panel parent = new()
+        {
+            BackColor = Color.Red,
+            Size = new Size(160, 80)
+        };
+        using TextBoxBase control = (TextBoxBase)Activator.CreateInstance(controlType);
+        control.BackColor = Color.White;
+        control.BorderStyle = BorderStyle.Fixed3D;
+        control.Size = new Size(140, 50);
+        control.VisualStylesMode = VisualStylesMode.Net11;
+        parent.Controls.Add(control);
+        parent.CreateControl();
+        control.CreateControl();
+
+        using Bitmap bitmap = new(control.Width, control.Height);
+        control.DrawToBitmap(bitmap, new Rectangle(Point.Empty, control.Size));
+
+        Assert.Equal(Color.Red.ToArgb(), bitmap.GetPixel(0, 0).ToArgb());
+        Assert.NotEqual(Color.Red.ToArgb(), bitmap.GetPixel(bitmap.Width / 2, bitmap.Height / 2).ToArgb());
+    }
+
+    [WinFormsFact]
+    public void TextBoxBase_VisualStylesModeChanged_PreservesHandleAndSelection()
+    {
+        using TextBox control = new()
+        {
+            Text = "Visual styles mode refresh",
+            SelectionStart = 8,
+            SelectionLength = 6
+        };
+        control.CreateControl();
+        IntPtr handle = control.Handle;
+
+        control.VisualStylesMode = control.VisualStylesMode == VisualStylesMode.Net11
+            ? VisualStylesMode.Disabled
+            : VisualStylesMode.Net11;
+
+        Assert.Equal(handle, control.Handle);
+        Assert.Equal(8, control.SelectionStart);
+        Assert.Equal(6, control.SelectionLength);
+    }
+
+    [WinFormsFact]
+    public void TextBoxBase_VisualStylesMode_MetricsImpact_ClearsPreferredSizeCache()
+    {
+        using VisualStylesModeTextBox control = new()
+        {
+            HighContrast = false,
+            VisualStylesMode = VisualStylesMode.Classic
+        };
+
+        Assert.Equal(new Size(100, 20), control.GetPreferredSize(Size.Empty));
+        Assert.Equal(new Size(100, 20), control.GetPreferredSize(Size.Empty));
+        Assert.Equal(1, control.PreferredSizeCoreCallCount);
+
+        control.VisualStylesMode = VisualStylesMode.Net11;
+
+        Assert.Equal(new Size(100, 30), control.GetPreferredSize(Size.Empty));
+        Assert.Equal(2, control.PreferredSizeCoreCallCount);
+    }
+
+    [WinFormsFact]
+    public void TextBoxBase_VisualStylesMode_Net11ToLatest_RepaintsWithoutClearingPreferredSizeCache()
+    {
+        using VisualStylesModeTextBox control = new()
+        {
+            HighContrast = false,
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+
+        Assert.Equal(new Size(100, 30), control.GetPreferredSize(Size.Empty));
+        Assert.Equal(1, control.PreferredSizeCoreCallCount);
+
+        control.VisualStylesMode = VisualStylesMode.Latest;
+
+        Assert.Equal(new Size(100, 30), control.GetPreferredSize(Size.Empty));
+        Assert.Equal(1, control.PreferredSizeCoreCallCount);
+    }
+
+    [WinFormsFact]
+    public void TextBoxBase_VisualStylesMode_LiveSwitchRemeasuresAutoSizeTableLayoutRow()
+    {
+        using Form form = new()
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            VisualStylesMode = VisualStylesMode.Classic
+        };
+        using TableLayoutPanel tableLayoutPanel = new()
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 1,
+            RowCount = 1
+        };
+        tableLayoutPanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        tableLayoutPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        form.Controls.Add(tableLayoutPanel);
+
+        using VisualStylesModeTextBox textBox = new()
+        {
+            Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top,
+            AutoSize = true,
+            HighContrast = false,
+            Width = 140
+        };
+        tableLayoutPanel.Controls.Add(textBox, 0, 0);
+        form.CreateControl();
+        tableLayoutPanel.CreateControl();
+        textBox.CreateControl();
+
+        IntPtr handle = textBox.Handle;
+        int classicRowHeight = tableLayoutPanel.GetRowHeights()[0];
+        Size classicTableSize = tableLayoutPanel.Size;
+
+        form.VisualStylesMode = VisualStylesMode.Net11;
+
+        int modernRowHeight = tableLayoutPanel.GetRowHeights()[0];
+        Assert.Equal(handle, textBox.Handle);
+        Assert.NotEqual(classicRowHeight, modernRowHeight);
+        Assert.NotEqual(classicTableSize, tableLayoutPanel.Size);
+
+        form.VisualStylesMode = VisualStylesMode.Classic;
+
+        Assert.Equal(handle, textBox.Handle);
+        Assert.Equal(classicRowHeight, tableLayoutPanel.GetRowHeights()[0]);
+        Assert.Equal(classicTableSize, tableLayoutPanel.Size);
+    }
+
+    [WinFormsFact]
+    public void TextBoxBase_VisualStylesMode_MetricsImpactWithAutoSizeDisabled_RequestsParentLayout()
+    {
+        using VisualStylesModePanel parent = new()
+        {
+            HighContrast = false,
+            VisualStylesMode = VisualStylesMode.Classic
+        };
+        using VisualStylesModeTextBox textBox = new()
+        {
+            AutoSize = false,
+            HighContrast = false
+        };
+        parent.Controls.Add(textBox);
+
+        int layoutCallCount = 0;
+        parent.Layout += (sender, e) => layoutCallCount++;
+
+        parent.VisualStylesMode = VisualStylesMode.Net11;
+
+        Assert.Equal(1, layoutCallCount);
+    }
+
+    [WinFormsTheory]
+    [InlineData(9f)]
+    [InlineData(11f)]
+    public void TextBoxBase_ModernFixed3D_NaturalHeightIncludesRoundedChrome(float fontSize)
+    {
+        using TextBox control = new()
+        {
+            VisualStylesMode = VisualStylesMode.Net11,
+            BorderStyle = BorderStyle.Fixed3D,
+            Font = new Font(Control.DefaultFont.FontFamily, fontSize)
+        };
+
+        int cornerSize = ScaleHelper.ScaleToDpi(15, control.DeviceDpi);
+        int border = ScaleHelper.ScaleToDpi(1, control.DeviceDpi);
+        int inset = ScaleHelper.ScaleToDpi(2, control.DeviceDpi);
+
+        Assert.True(control.PreferredHeight >= cornerSize + border + inset);
+        Assert.Equal(control.PreferredHeight, control.Height);
+    }
+
+    [WinFormsFact]
+    public void TextBoxBase_ModernFixed3D_ExplicitlySmallControlPreservesHeight()
+    {
+        using TextBox control = new()
+        {
+            AutoSize = false,
+            VisualStylesMode = VisualStylesMode.Net11,
+            BorderStyle = BorderStyle.Fixed3D,
+            Size = new Size(100, 10)
+        };
+
+        Assert.Equal(10, control.Height);
+        Assert.True(control.PreferredHeight > control.Height);
+    }
+
+    [WinFormsFact]
+    public void MaskedTextBox_ModernFixed3D_NaturalHeightIncludesRoundedChrome()
+    {
+        using MaskedTextBox control = new()
+        {
+            VisualStylesMode = VisualStylesMode.Net11,
+            BorderStyle = BorderStyle.Fixed3D,
+            Font = new Font(Control.DefaultFont.FontFamily, 9f)
+        };
+
+        int cornerSize = ScaleHelper.ScaleToDpi(15, control.DeviceDpi);
+        Assert.True(control.Height >= cornerSize + ScaleHelper.ScaleToDpi(1, control.DeviceDpi));
+    }
+
+    [WinFormsTheory]
+    [InlineData(BorderStyle.Fixed3D, 2)]
+    [InlineData(BorderStyle.FixedSingle, 1)]
+    [InlineData(BorderStyle.None, 1)]
+    public void TextBoxBase_ModernGeometry_UsesExpectedBorderPadding(
+        BorderStyle borderStyle,
+        int logicalBorderPadding)
+    {
+        using SubTextBox control = new()
+        {
+            BorderStyle = borderStyle,
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+
+        int borderPadding = ScaleHelper.ScaleToDpi(logicalBorderPadding, control.DeviceDpi);
+        int borderThickness = ScaleHelper.ScaleToDpi(1, control.DeviceDpi);
+        int internalInset = ScaleHelper.ScaleToDpi(2, control.DeviceDpi);
+        int leftAndTop = borderPadding + internalInset;
+        int rightAndBottom = leftAndTop;
+
+        if (borderStyle != BorderStyle.None)
+        {
+            leftAndTop += borderThickness;
+            rightAndBottom += borderThickness;
+        }
+        else
+        {
+            rightAndBottom += borderThickness;
+        }
+
+        Padding expected = new(
+            left: leftAndTop,
+            top: leftAndTop,
+            right: rightAndBottom,
+            bottom: rightAndBottom);
+
+        Assert.Equal(expected, control.GetVisualStylesPaddingCore(includeScrollbars: false));
+    }
+
+    [Theory]
+    [InlineData(1, 1, 1f, 96, 1, 1, 4)]
+    [InlineData(2, 3, 1.5f, 96, 3, 5, 6)]
+    [InlineData(1, 2, 1.5f, 144, 3, 5, 9)]
+    public void TextBoxBase_ModernFocusMetrics_ScaleWithTextSizeAndDpi(
+        int focusBorderWidth,
+        int focusBorderHeight,
+        float textScaleFactor,
+        int deviceDpi,
+        int expectedBorderWidth,
+        int expectedBorderHeight,
+        int expectedFocusBandHeight)
+    {
+        Size focusBorderMetrics = new(focusBorderWidth, focusBorderHeight);
+
+        Assert.Equal(
+            new Size(expectedBorderWidth, expectedBorderHeight),
+            TextBoxBase.GetVisualStylesFocusBorderMetrics(
+                focusBorderMetrics,
+                textScaleFactor,
+                deviceDpi));
+        Assert.Equal(
+            expectedFocusBandHeight,
+            TextBoxBase.GetVisualStylesFocusBandHeight(
+                focusBorderMetrics,
+                textScaleFactor,
+                deviceDpi));
+    }
+
+    [WinFormsFact]
+    public void TextBoxBase_SystemVisualSettingsAccentAndAnimationsDoNotRequestLayout()
+    {
+        using VisualStylesModePanel parent = new() { VisualStylesMode = VisualStylesMode.Net11 };
+        using SubTextBox textBox = new() { VisualStylesMode = VisualStylesMode.Net11 };
+        parent.Controls.Add(textBox);
+        int layoutCallCount = 0;
+        parent.Layout += (sender, e) => layoutCallCount++;
+        SystemVisualSettings oldSettings = new(
+            Color.Crimson,
+            1f,
+            highContrastEnabled: false,
+            clientAreaAnimationEnabled: true,
+            keyboardCuesVisible: false,
+            focusBorderMetrics: new Size(1, 1));
+        SystemVisualSettings newSettings = new(
+            Color.RoyalBlue,
+            1f,
+            highContrastEnabled: false,
+            clientAreaAnimationEnabled: false,
+            keyboardCuesVisible: false,
+            focusBorderMetrics: new Size(1, 1));
+
+        parent.RaiseSystemVisualSettingsChanged(
+            new SystemVisualSettingsChangedEventArgs(
+                oldSettings,
+                newSettings,
+                SystemVisualSettingsCategories.AccentColor | SystemVisualSettingsCategories.ClientAreaAnimations));
+
+        Assert.Equal(0, layoutCallCount);
+    }
+
+    [WinFormsFact]
+    public void TextBoxBase_ModernTextScaleChangeAdjustsNaturalHeight()
+    {
+        SystemVisualSettings previous =
+            SystemVisualSettingsTracker.CurrentSettings;
+        SystemVisualSettings initial = new(
+            previous.AccentColor,
+            1f,
+            highContrastEnabled: false,
+            previous.ClientAreaAnimationEnabled,
+            previous.KeyboardCuesVisible,
+            previous.FocusBorderMetrics);
+        SystemVisualSettings scaled = new(
+            previous.AccentColor,
+            1.5f,
+            highContrastEnabled: false,
+            previous.ClientAreaAnimationEnabled,
+            previous.KeyboardCuesVisible,
+            previous.FocusBorderMetrics);
+
+        try
+        {
+            SystemVisualSettingsTracker.ResetForTesting(initial);
+            using SubTextBox control = new()
+            {
+                AutoSize = true,
+                VisualStylesMode = VisualStylesMode.Net11
+            };
+            int initialHeight = control.Height;
+
+            SystemVisualSettingsTracker.ResetForTesting(scaled);
+            control.RaiseSystemVisualSettingsChanged(
+                new SystemVisualSettingsChangedEventArgs(
+                    initial,
+                    scaled,
+                    SystemVisualSettingsCategories.TextScale));
+
+            Assert.True(control.Height > initialHeight);
+            Assert.Equal(control.PreferredHeight, control.Height);
+        }
+        finally
+        {
+            SystemVisualSettingsTracker.ResetForTesting(previous);
+        }
+    }
+
+    [Theory]
+    [InlineData(16, 16, 15, 1, true)]
+    [InlineData(15, 16, 15, 1, false)]
+    [InlineData(16, 15, 15, 1, false)]
+    public void TextBoxBase_CanRenderVisualStylesRoundedChrome_RequiresBothDimensions(
+        int width,
+        int height,
+        int cornerSize,
+        int borderThickness,
+        bool expected)
+    {
+        bool actual = TextBoxBase.CanRenderVisualStylesRoundedChrome(
+            new Rectangle(0, 0, width, height),
+            cornerSize,
+            borderThickness);
+
+        Assert.Equal(expected, actual);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TextBoxBase_GetVisualStylesFocusColor_ReturnsExpected(bool highContrast)
+    {
+        Color expected = highContrast
+            ? SystemColors.Highlight
+            : Application.SystemVisualSettings.AccentColor;
+
+        Assert.Equal(expected, TextBoxBase.GetVisualStylesFocusColor(highContrast));
+    }
+
+    [WinFormsFact]
+    public void TextBoxBase_ModernFixed3D_FocusTransitionReversesFromCurrentBlend()
+    {
+        using SystemVisualSettingsTestScope settingsScope = new(clientAreaAnimationEnabled: true);
+
+        if (SystemInformation.HighContrast)
+        {
+            return;
+        }
+
+        using SubTextBox control = new()
+        {
+            BorderStyle = BorderStyle.Fixed3D,
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+        control.CreateControl();
+
+        control.OnGotFocus(EventArgs.Empty);
+        Rendering.Animation.AnimatedFocusIndicatorRenderer renderer =
+            control.TestAccessor.Dynamic._focusIndicatorRenderer;
+
+        if (!SystemInformation.UIEffectsEnabled)
+        {
+            Assert.Equal(1f, renderer.FocusAmount);
+            Assert.False(renderer.IsRunning);
+            control.OnLostFocus(EventArgs.Empty);
+            Assert.Equal(0f, renderer.FocusAmount);
+            return;
+        }
+
+        Assert.True(renderer.IsRunning);
+        renderer.AnimationProc(0.5f);
+        Assert.Equal(0.75f, renderer.FocusAmount, precision: 3);
+
+        control.OnLostFocus(EventArgs.Empty);
+        renderer.AnimationProc(0.5f);
+
+        Assert.Equal(0.1875f, renderer.FocusAmount, precision: 4);
+        renderer.EndAnimation();
+        Assert.False(renderer.IsRunning);
+        Assert.Equal(0f, renderer.FocusAmount);
+    }
+
+    [WinFormsTheory]
+    [InlineData(BorderStyle.None)]
+    [InlineData(BorderStyle.FixedSingle)]
+    public void TextBoxBase_ModernNon3DBorder_FocusDoesNotStartAnimation(BorderStyle borderStyle)
+    {
+        if (SystemInformation.HighContrast)
+        {
+            return;
+        }
+
+        using SubTextBox control = new()
+        {
+            BorderStyle = borderStyle,
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+        control.CreateControl();
+
+        control.OnGotFocus(EventArgs.Empty);
+
+        Assert.Null(control.TestAccessor.Dynamic._focusIndicatorRenderer);
+    }
+
+    [WinFormsFact]
+    public void TextBoxBase_ModernGeometry_UsesInternalInsetBeforeUserPadding()
+    {
+        using SubTextBox control = new()
+        {
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+
+        Padding baseline = control.GetVisualStylesPaddingCore(includeScrollbars: false);
+        control.Padding = new Padding(1, 2, 3, 4);
+        Padding padded = control.GetVisualStylesPaddingCore(includeScrollbars: false);
+
+        Assert.True(baseline.Left >= ScaleHelper.ScaleToDpi(2, control.DeviceDpi));
+        Assert.Equal(baseline.Left + 1, padded.Left);
+        Assert.Equal(baseline.Top + 2, padded.Top);
+        Assert.Equal(baseline.Right + 3, padded.Right);
+        Assert.Equal(baseline.Bottom + 4, padded.Bottom);
+    }
+
+    [WinFormsFact]
+    public void TextBoxBase_ModernGeometry_ScalesInternalInsetWithDpi()
+    {
+        using SubTextBox control = new()
+        {
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+        control.DeviceDpiInternal = 144;
+
+        Padding padding = control.GetVisualStylesPaddingCore(includeScrollbars: false);
+
+        Assert.True(padding.Left >= ScaleHelper.ScaleToDpi(2, 144));
+        Assert.True(control.PreferredHeight >= ScaleHelper.ScaleToDpi(15, 144)
+            + ScaleHelper.ScaleToDpi(1, 144)
+            + ScaleHelper.ScaleToDpi(2, 144));
+    }
+
+    [WinFormsTheory]
+    [InlineData(typeof(TextBox))]
+    [InlineData(typeof(MaskedTextBox))]
+    [InlineData(typeof(RichTextBox))]
+    public void TextBoxBase_ModernGeometry_ClearsOnePixelInsideNativeClient(Type controlType)
+    {
+        using TextBoxBase control = (TextBoxBase)Activator.CreateInstance(controlType);
+        control.VisualStylesMode = VisualStylesMode.Net11;
+        control.Size = new Size(180, 40);
+        control.CreateControl();
+
+        Rectangle bounds = new(Point.Empty, control.Size);
+        dynamic accessor = typeof(TextBoxBase).TestAccessor.Dynamic;
+        Rectangle nativeClient = Rectangle.Intersect(
+            bounds,
+            control.TestAccessor.Dynamic.GetNativeClientRectangle());
+        Rectangle protectedClient = accessor.GetProtectedClientBounds(nativeClient);
+        Rectangle[] bands = accessor.GetNonClientPaintBands(bounds, protectedClient);
+
+        Assert.True(nativeClient.Width > 2);
+        Assert.True(nativeClient.Height > 2);
+        Assert.Equal(Rectangle.Inflate(nativeClient, -1, -1), protectedClient);
+
+        foreach (Rectangle band in bands)
+        {
+            Assert.False(band.IntersectsWith(protectedClient));
+        }
+
+        for (int y = nativeClient.Top; y < nativeClient.Bottom; y++)
+        {
+            for (int x = nativeClient.Left; x < nativeClient.Right; x++)
+            {
+                Point point = new(x, y);
+                int containingBands = bands.Count(band => band.Contains(point));
+                Assert.Equal(protectedClient.Contains(point) ? 0 : 1, containingBands);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(1, 1)]
+    [InlineData(2, 2)]
+    public void TextBoxBase_GetProtectedClientBounds_DoesNotCollapseSmallClients(int width, int height)
+    {
+        Rectangle clientBounds = new(3, 4, width, height);
+
+        Rectangle actual = typeof(TextBoxBase).TestAccessor.Dynamic.GetProtectedClientBounds(clientBounds);
+
+        Assert.Equal(clientBounds, actual);
+    }
+
+    [WinFormsFact]
+    public void TextBox_ModernGeometry_DoesNotDoubleCountScrollbars()
+    {
+        using TextBox withoutScrollBar = new()
+        {
+            VisualStylesMode = VisualStylesMode.Net11,
+            Multiline = true,
+            ScrollBars = ScrollBars.None
+        };
+        using TextBox withScrollBar = new()
+        {
+            VisualStylesMode = VisualStylesMode.Net11,
+            Multiline = true,
+            ScrollBars = ScrollBars.Vertical
+        };
+
+        int expected = SystemInformation.GetVerticalScrollBarWidthForDpi(withScrollBar.DeviceDpi);
+        Assert.Equal(expected, withScrollBar.GetPreferredSize(Size.Empty).Width - withoutScrollBar.GetPreferredSize(Size.Empty).Width);
+    }
+
+    [WinFormsFact]
+    public void TextBox_ModernVisualStylesMode_MultilineHeightMatchesSingleLineHeight()
+    {
+        using TextBox singleLineTextBox = new()
+        {
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+        using TextBox multilineTextBox = new()
+        {
+            VisualStylesMode = VisualStylesMode.Net11,
+            Multiline = true
+        };
+
+        Assert.Equal(singleLineTextBox.PreferredHeight, multilineTextBox.Height);
+
+        singleLineTextBox.CreateControl();
+        multilineTextBox.CreateControl();
+
+        Assert.Equal(singleLineTextBox.PreferredHeight, multilineTextBox.Height);
+    }
+
+    [WinFormsFact]
+    public void TextBox_ModernVisualStylesMode_HighDpiClientHeight_PreservesSingleLineTextMetrics()
+    {
+        using IDisposable dpiScope = ScaleHelper.EnterDpiAwarenessScope(DPI_AWARENESS_CONTEXT.DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
+        if (!ScaleHelper.IsThreadPerMonitorV2Aware)
+        {
+            return;
+        }
+
+        using TextBox control = new()
+        {
+            AutoSize = false,
+            VisualStylesMode = VisualStylesMode.Net11,
+            BorderStyle = BorderStyle.Fixed3D,
+            DeviceDpiInternal = 168
+        };
+
+        control.Size = new Size(control.Width, control.PreferredHeight);
+        control.CreateControl();
+
+        PInvokeCore.GetClientRect(control, out RECT clientRect);
+        int minimumSingleLineClientHeight = control.Font.Height + ScaleHelper.ScaleToDpi(3, control.DeviceDpi);
+
+        Assert.True(clientRect.Height >= minimumSingleLineClientHeight);
+    }
+
+    [WinFormsFact]
+    public void RichTextBox_ModernGeometry_UsesInternalInsetAndNativeScrollbars()
+    {
+        using SubRichTextBox control = new()
+        {
+            VisualStylesMode = VisualStylesMode.Net11,
+            ScrollBars = RichTextBoxScrollBars.Vertical
+        };
+
+        Padding padding = control.GetVisualStylesPaddingCore(includeScrollbars: true);
+        Assert.True(padding.Left >= ScaleHelper.ScaleToDpi(2, control.DeviceDpi));
+        Assert.Equal(
+            SystemInformation.GetVerticalScrollBarWidthForDpi(control.DeviceDpi),
+            control.GetScrollBarPaddingCore().Right);
+    }
+
+    [WinFormsTheory]
+    [InlineData(RichTextBoxScrollBars.Both, false, 0)]
+    [InlineData(RichTextBoxScrollBars.Both, true, 2)]
+    [InlineData(RichTextBoxScrollBars.ForcedBoth, false, 2)]
+    public void RichTextBox_ModernGeometry_DetectsOnlyVisibleNativeScrollBars(
+        RichTextBoxScrollBars scrollBars,
+        bool overflow,
+        int expectedScrollBarCount)
+    {
+        using RichTextBox control = new()
+        {
+            VisualStylesMode = VisualStylesMode.Net11,
+            ScrollBars = scrollBars,
+            WordWrap = false,
+            Size = new Size(160, 80),
+            Text = overflow
+                ? string.Join("\r\n", Enumerable.Repeat(new string('W', 200), 20))
+                : "Short"
+        };
+        control.CreateControl();
+
+        Rectangle bounds = new(Point.Empty, control.Size);
+        Rectangle[] scrollBarBounds = control.TestAccessor.Dynamic.GetVisibleScrollBarRectangles(bounds);
+
+        Assert.Equal(expectedScrollBarCount, scrollBarBounds.Length);
+        Assert.All(
+            scrollBarBounds,
+            scrollBarRectangle =>
+            {
+                Assert.Equal(scrollBarRectangle, Rectangle.Intersect(bounds, scrollBarRectangle));
+                Assert.True(scrollBarRectangle.Width > 0);
+                Assert.True(scrollBarRectangle.Height > 0);
+            });
+    }
+
+    [WinFormsFact]
+    public void TextBox_ModernGeometry_DetectsVisibleNativeScrollBars()
+    {
+        using TextBox control = new()
+        {
+            VisualStylesMode = VisualStylesMode.Net11,
+            Multiline = true,
+            ScrollBars = ScrollBars.Both,
+            WordWrap = false,
+            Size = new Size(160, 80),
+            Text = string.Join("\r\n", Enumerable.Repeat(new string('W', 200), 20))
+        };
+        control.CreateControl();
+
+        Rectangle bounds = new(Point.Empty, control.Size);
+        Rectangle[] scrollBarBounds = control.TestAccessor.Dynamic.GetVisibleScrollBarRectangles(bounds);
+
+        Assert.Equal(2, scrollBarBounds.Length);
+    }
+
+    [Fact]
+    public void TextBoxBase_GetNonClientPaintBands_ExcludesAdditionalProtectedBounds()
+    {
+        Rectangle bounds = new(0, 0, 20, 15);
+        Rectangle clientBounds = new(3, 2, 10, 9);
+        Rectangle[] scrollBarBounds =
+        [
+            new Rectangle(16, 2, 4, 9),
+            new Rectangle(3, 12, 13, 3)
+        ];
+        dynamic accessor = typeof(TextBoxBase).TestAccessor.Dynamic;
+
+        Rectangle[] bands = accessor.GetNonClientPaintBands(
+            bounds,
+            clientBounds,
+            scrollBarBounds);
+
+        for (int y = bounds.Top; y < bounds.Bottom; y++)
+        {
+            for (int x = bounds.Left; x < bounds.Right; x++)
+            {
+                Point point = new(x, y);
+                bool isProtected = clientBounds.Contains(point)
+                    || scrollBarBounds.Any(scrollBarBoundsItem => scrollBarBoundsItem.Contains(point));
+                int containingBands = bands.Count(band => band.Contains(point));
+
+                Assert.Equal(isProtected ? 0 : 1, containingBands);
+            }
+        }
+    }
+
+    public static IEnumerable<TheoryDataRow<Rectangle, Rectangle>> NonClientPaintBands_TestData()
+    {
+        yield return new(
+            new Rectangle(0, 0, 10, 8),
+            new Rectangle(2, 2, 6, 4));
+        yield return new(
+            new Rectangle(0, 0, 1, 1),
+            new Rectangle(0, 0, 1, 1));
+        yield return new(
+            new Rectangle(0, 0, 2, 2),
+            new Rectangle(1, 1, 0, 0));
+        yield return new(
+            new Rectangle(0, 0, 20, 15),
+            new Rectangle(3, 2, 10, 9));
+        yield return new(Rectangle.Empty, Rectangle.Empty);
+    }
+
+    [Theory]
+    [MemberData(nameof(NonClientPaintBands_TestData))]
+    public void TextBoxBase_GetNonClientPaintBands_ReturnsCompleteNonOverlappingBands(
+        Rectangle bounds,
+        Rectangle clientBounds)
+    {
+        dynamic accessor = typeof(TextBoxBase).TestAccessor.Dynamic;
+        Rectangle[] bands = accessor.GetNonClientPaintBands(bounds, clientBounds);
+        Rectangle protectedBounds = Rectangle.Intersect(bounds, clientBounds);
+
+        Assert.Equal(4, bands.Length);
+
+        for (int i = 0; i < bands.Length; i++)
+        {
+            Rectangle band = bands[i];
+
+            if (band.Width <= 0 || band.Height <= 0)
+            {
+                continue;
+            }
+
+            Assert.Equal(band, Rectangle.Intersect(bounds, band));
+            if (protectedBounds.Width > 0 && protectedBounds.Height > 0)
+            {
+                Assert.False(band.IntersectsWith(protectedBounds));
+            }
+
+            for (int j = i + 1; j < bands.Length; j++)
+            {
+                if (bands[j].Width > 0 && bands[j].Height > 0)
+                {
+                    Assert.False(band.IntersectsWith(bands[j]));
+                }
+            }
+        }
+
+        for (int y = bounds.Top; y < bounds.Bottom; y++)
+        {
+            for (int x = bounds.Left; x < bounds.Right; x++)
+            {
+                Point point = new(x, y);
+                bool isProtected = protectedBounds.Contains(point);
+                int containingBands = 0;
+
+                foreach (Rectangle band in bands)
+                {
+                    if (band.Contains(point))
+                    {
+                        containingBands++;
+                    }
+                }
+
+                Assert.Equal(isProtected ? 0 : 1, containingBands);
+            }
+        }
+    }
+
     [WinFormsFact]
     public void TextBoxBase_CreateParams_GetDefault_ReturnsExpected()
     {
@@ -113,6 +894,41 @@ public partial class TextBoxBaseTests
         Assert.Equal(0, createParams.Y);
         Assert.Same(createParams, control.CreateParams);
         Assert.False(control.IsHandleCreated);
+    }
+
+    [WinFormsTheory]
+    [InlineData(typeof(SubTextBox), BorderStyle.None)]
+    [InlineData(typeof(SubTextBox), BorderStyle.Fixed3D)]
+    [InlineData(typeof(SubTextBox), BorderStyle.FixedSingle)]
+    [InlineData(typeof(SubMaskedTextBox), BorderStyle.None)]
+    [InlineData(typeof(SubMaskedTextBox), BorderStyle.Fixed3D)]
+    [InlineData(typeof(SubMaskedTextBox), BorderStyle.FixedSingle)]
+    [InlineData(typeof(SubRichTextBox), BorderStyle.None)]
+    [InlineData(typeof(SubRichTextBox), BorderStyle.Fixed3D)]
+    [InlineData(typeof(SubRichTextBox), BorderStyle.FixedSingle)]
+    public void TextBoxBase_CreateParams_ModernVisualStyles_RemovesNativeBorderStyles(
+        Type controlType,
+        BorderStyle borderStyle)
+    {
+        if (SystemInformation.HighContrast)
+        {
+            return;
+        }
+
+        using TextBoxBase control = (TextBoxBase)Activator.CreateInstance(controlType);
+        control.BorderStyle = borderStyle;
+        control.VisualStylesMode = VisualStylesMode.Net11;
+
+        CreateParams createParams = control switch
+        {
+            SubTextBox textBox => textBox.CreateParams,
+            SubMaskedTextBox maskedTextBox => maskedTextBox.CreateParams,
+            SubRichTextBox richTextBox => richTextBox.CreateParams,
+            _ => throw new InvalidOperationException()
+        };
+
+        Assert.Equal(0, createParams.Style & (int)WINDOW_STYLE.WS_BORDER);
+        Assert.Equal(0, createParams.ExStyle & (int)WINDOW_EX_STYLE.WS_EX_CLIENTEDGE);
     }
 
     [WinFormsTheory]
@@ -380,10 +1196,10 @@ public partial class TextBoxBaseTests
         Assert.Equal(SystemColors.Control, control.BackColor);
     }
 
-    public static IEnumerable<object[]> BackColor_Set_TestData()
+    public static IEnumerable<TheoryDataRow<Color, Color>> BackColor_Set_TestData()
     {
-        yield return new object[] { Color.Empty, SystemColors.Window };
-        yield return new object[] { Color.Red, Color.Red };
+        yield return new(Color.Empty, SystemColors.Window);
+        yield return new(Color.Red, Color.Red);
     }
 
     [WinFormsTheory]
@@ -709,10 +1525,10 @@ public partial class TextBoxBaseTests
         Assert.Equal(0, createdCallCount);
     }
 
-    public static IEnumerable<object[]> CanUndo_CustomCanUndo_TestData()
+    public static IEnumerable<TheoryDataRow<IntPtr, bool>> CanUndo_CustomCanUndo_TestData()
     {
-        yield return new object[] { IntPtr.Zero, false };
-        yield return new object[] { (IntPtr)1, true };
+        yield return new(IntPtr.Zero, false);
+        yield return new((IntPtr)1, true);
     }
 
     [WinFormsTheory]
@@ -950,12 +1766,12 @@ public partial class TextBoxBaseTests
         Assert.False(control.IsHandleCreated);
     }
 
-    public static IEnumerable<object[]> Font_SetWithHandle_TestData()
+    public static IEnumerable<TheoryDataRow<bool, Font, int>> Font_SetWithHandle_TestData()
     {
         foreach (bool userPaint in new bool[] { true, false })
         {
-            yield return new object[] { userPaint, new Font("Arial", 8.25f), 1 };
-            yield return new object[] { userPaint, null, 0 };
+            yield return new(userPaint, new Font("Arial", 8.25f), 1);
+            yield return new(userPaint, null, 0);
         }
     }
 
@@ -1030,12 +1846,12 @@ public partial class TextBoxBaseTests
         Assert.Equal(0, createdCallCount);
     }
 
-    public static IEnumerable<object[]> Font_SetWithNonNullOldValueWithHandle_TestData()
+    public static IEnumerable<TheoryDataRow<bool, Font>> Font_SetWithNonNullOldValueWithHandle_TestData()
     {
         foreach (bool userPaint in new bool[] { true, false })
         {
-            yield return new object[] { userPaint, new Font("Arial", 8.25f) };
-            yield return new object[] { userPaint, null };
+            yield return new(userPaint, new Font("Arial", 8.25f));
+            yield return new(userPaint, null);
         }
     }
 
@@ -1158,13 +1974,13 @@ public partial class TextBoxBaseTests
         Assert.Equal(3, callCount);
     }
 
-    public static IEnumerable<object[]> ForeColor_Set_TestData()
+    public static IEnumerable<TheoryDataRow<Color, Color>> ForeColor_Set_TestData()
     {
-        yield return new object[] { Color.Empty, SystemColors.WindowText };
-        yield return new object[] { Color.FromArgb(254, 1, 2, 3), Color.FromArgb(254, 1, 2, 3) };
-        yield return new object[] { Color.White, Color.White };
-        yield return new object[] { Color.Black, Color.Black };
-        yield return new object[] { Color.Red, Color.Red };
+        yield return new(Color.Empty, SystemColors.WindowText);
+        yield return new(Color.FromArgb(254, 1, 2, 3), Color.FromArgb(254, 1, 2, 3));
+        yield return new(Color.White, Color.White);
+        yield return new(Color.Black, Color.Black);
+        yield return new(Color.Red, Color.Red);
     }
 
     [WinFormsTheory]
@@ -1184,13 +2000,13 @@ public partial class TextBoxBaseTests
         Assert.False(control.IsHandleCreated);
     }
 
-    public static IEnumerable<object[]> ForeColor_SetWithHandle_TestData()
+    public static IEnumerable<TheoryDataRow<Color, Color, int>> ForeColor_SetWithHandle_TestData()
     {
-        yield return new object[] { Color.Empty, SystemColors.WindowText, 0 };
-        yield return new object[] { Color.FromArgb(254, 1, 2, 3), Color.FromArgb(254, 1, 2, 3), 1 };
-        yield return new object[] { Color.White, Color.White, 1 };
-        yield return new object[] { Color.Black, Color.Black, 1 };
-        yield return new object[] { Color.Red, Color.Red, 1 };
+        yield return new(Color.Empty, SystemColors.WindowText, 0);
+        yield return new(Color.FromArgb(254, 1, 2, 3), Color.FromArgb(254, 1, 2, 3), 1);
+        yield return new(Color.White, Color.White, 1);
+        yield return new(Color.Black, Color.Black, 1);
+        yield return new(Color.Red, Color.Red, 1);
     }
 
     [WinFormsTheory]
@@ -1402,22 +2218,22 @@ public partial class TextBoxBaseTests
         Assert.Equal(2, callCount);
     }
 
-    public static IEnumerable<object[]> ImeModeBase_Set_TestData()
+    public static IEnumerable<TheoryDataRow<ImeMode, ImeMode>> ImeModeBase_Set_TestData()
     {
-        yield return new object[] { ImeMode.Inherit, ImeMode.NoControl };
-        yield return new object[] { ImeMode.NoControl, ImeMode.NoControl };
-        yield return new object[] { ImeMode.On, ImeMode.On };
-        yield return new object[] { ImeMode.Off, ImeMode.Off };
-        yield return new object[] { ImeMode.Disable, ImeMode.Disable };
-        yield return new object[] { ImeMode.Hiragana, ImeMode.Hiragana };
-        yield return new object[] { ImeMode.Katakana, ImeMode.Katakana };
-        yield return new object[] { ImeMode.KatakanaHalf, ImeMode.KatakanaHalf };
-        yield return new object[] { ImeMode.AlphaFull, ImeMode.AlphaFull };
-        yield return new object[] { ImeMode.Alpha, ImeMode.Alpha };
-        yield return new object[] { ImeMode.HangulFull, ImeMode.HangulFull };
-        yield return new object[] { ImeMode.Hangul, ImeMode.Hangul };
-        yield return new object[] { ImeMode.Close, ImeMode.Close };
-        yield return new object[] { ImeMode.OnHalf, ImeMode.OnHalf };
+        yield return new(ImeMode.Inherit, ImeMode.NoControl);
+        yield return new(ImeMode.NoControl, ImeMode.NoControl);
+        yield return new(ImeMode.On, ImeMode.On);
+        yield return new(ImeMode.Off, ImeMode.Off);
+        yield return new(ImeMode.Disable, ImeMode.Disable);
+        yield return new(ImeMode.Hiragana, ImeMode.Hiragana);
+        yield return new(ImeMode.Katakana, ImeMode.Katakana);
+        yield return new(ImeMode.KatakanaHalf, ImeMode.KatakanaHalf);
+        yield return new(ImeMode.AlphaFull, ImeMode.AlphaFull);
+        yield return new(ImeMode.Alpha, ImeMode.Alpha);
+        yield return new(ImeMode.HangulFull, ImeMode.HangulFull);
+        yield return new(ImeMode.Hangul, ImeMode.Hangul);
+        yield return new(ImeMode.Close, ImeMode.Close);
+        yield return new(ImeMode.OnHalf, ImeMode.OnHalf);
     }
 
     [WinFormsTheory]
@@ -1590,26 +2406,26 @@ public partial class TextBoxBaseTests
         Assert.Throws<InvalidEnumArgumentException>("value", () => control.ImeModeBase = value);
     }
 
-    public static IEnumerable<object[]> Lines_Get_TestData()
+    public static IEnumerable<TheoryDataRow<string, string[]>> Lines_Get_TestData()
     {
-        yield return new object[] { string.Empty, Array.Empty<string>() };
-        yield return new object[] { "\r", new string[] { string.Empty, string.Empty } };
-        yield return new object[] { "\n", new string[] { string.Empty, string.Empty } };
-        yield return new object[] { "\r\n", new string[] { string.Empty, string.Empty } };
+        yield return new(string.Empty, Array.Empty<string>());
+        yield return new("\r", new string[] { string.Empty, string.Empty });
+        yield return new("\n", new string[] { string.Empty, string.Empty });
+        yield return new("\r\n", new string[] { string.Empty, string.Empty });
 
-        yield return new object[] { "abc", new string[] { "abc" } };
+        yield return new("abc", new string[] { "abc" });
 
-        yield return new object[] { "\rabc", new string[] { string.Empty, "abc" } };
-        yield return new object[] { "\nabc", new string[] { string.Empty, "abc" } };
-        yield return new object[] { "\r\nabc", new string[] { string.Empty, "abc" } };
+        yield return new("\rabc", new string[] { string.Empty, "abc" });
+        yield return new("\nabc", new string[] { string.Empty, "abc" });
+        yield return new("\r\nabc", new string[] { string.Empty, "abc" });
 
-        yield return new object[] { "abc\r", new string[] { "abc", string.Empty } };
-        yield return new object[] { "abc\n", new string[] { "abc", string.Empty } };
-        yield return new object[] { "abc\r\n", new string[] { "abc", string.Empty } };
+        yield return new("abc\r", new string[] { "abc", string.Empty });
+        yield return new("abc\n", new string[] { "abc", string.Empty });
+        yield return new("abc\r\n", new string[] { "abc", string.Empty });
 
-        yield return new object[] { "abc\rdef", new string[] { "abc", "def" } };
-        yield return new object[] { "abc\ndef", new string[] { "abc", "def" } };
-        yield return new object[] { "abc\r\ndef", new string[] { "abc", "def" } };
+        yield return new("abc\rdef", new string[] { "abc", "def" });
+        yield return new("abc\ndef", new string[] { "abc", "def" });
+        yield return new("abc\r\ndef", new string[] { "abc", "def" });
     }
 
     [WinFormsTheory]
@@ -1623,13 +2439,13 @@ public partial class TextBoxBaseTests
         Assert.Equal(expected, control.Lines);
     }
 
-    public static IEnumerable<object[]> Lines_Set_TestData()
+    public static IEnumerable<TheoryDataRow<string[], string[], string>> Lines_Set_TestData()
     {
-        yield return new object[] { null, Array.Empty<string>(), string.Empty };
-        yield return new object[] { Array.Empty<string>(), Array.Empty<string>(), string.Empty };
-        yield return new object[] { Array.Empty<string>(), Array.Empty<string>(), string.Empty };
-        yield return new object[] { new string[] { "abc" }, new string[] { "abc" }, "abc" };
-        yield return new object[] { new string[] { "abc", "def" }, new string[] { "abc", "def" }, "abc\r\ndef" };
+        yield return new(null, Array.Empty<string>(), string.Empty);
+        yield return new(Array.Empty<string>(), Array.Empty<string>(), string.Empty);
+        yield return new(Array.Empty<string>(), Array.Empty<string>(), string.Empty);
+        yield return new(new string[] { "abc" }, new string[] { "abc" }, "abc");
+        yield return new(new string[] { "abc", "def" }, new string[] { "abc", "def" }, "abc\r\ndef");
     }
 
     [WinFormsTheory]
@@ -2274,11 +3090,11 @@ public partial class TextBoxBaseTests
         Assert.Equal(2, callCount);
     }
 
-    public static IEnumerable<object[]> PreferredHeight_Get_TestData()
+    public static IEnumerable<TheoryDataRow<BorderStyle, int>> PreferredHeight_Get_TestData()
     {
-        yield return new object[] { BorderStyle.None, Control.DefaultFont.Height };
-        yield return new object[] { BorderStyle.Fixed3D, s_preferredHeight };
-        yield return new object[] { BorderStyle.FixedSingle, s_preferredHeight };
+        yield return new(BorderStyle.None, Control.DefaultFont.Height);
+        yield return new(BorderStyle.Fixed3D, s_preferredHeight);
+        yield return new(BorderStyle.FixedSingle, s_preferredHeight);
     }
 
     [WinFormsTheory]
@@ -2601,37 +3417,37 @@ public partial class TextBoxBaseTests
         Assert.True(control.IsHandleCreated);
     }
 
-    public static IEnumerable<object[]> SelectedText_Set_TestData()
+    public static IEnumerable<TheoryDataRow<string, int, int, string, string, int>> SelectedText_Set_TestData()
     {
-        yield return new object[] { string.Empty, 0, 0, null, string.Empty, 0 };
-        yield return new object[] { string.Empty, 0, 0, string.Empty, string.Empty, 0 };
-        yield return new object[] { string.Empty, 0, 0, "abc", "abc", 3 };
+        yield return new(string.Empty, 0, 0, null, string.Empty, 0);
+        yield return new(string.Empty, 0, 0, string.Empty, string.Empty, 0);
+        yield return new(string.Empty, 0, 0, "abc", "abc", 3);
 
-        yield return new object[] { "text", 0, 0, null, "text", 0 };
-        yield return new object[] { "text", 0, 0, string.Empty, "text", 0 };
-        yield return new object[] { "text", 0, 0, "abc", "abctext", 3 };
+        yield return new("text", 0, 0, null, "text", 0);
+        yield return new("text", 0, 0, string.Empty, "text", 0);
+        yield return new("text", 0, 0, "abc", "abctext", 3);
 
-        yield return new object[] { "text", 1, 0, null, "text", 1 };
-        yield return new object[] { "text", 1, 0, string.Empty, "text", 1 };
-        yield return new object[] { "text", 1, 0, "abc", "tabcext", 4 };
+        yield return new("text", 1, 0, null, "text", 1);
+        yield return new("text", 1, 0, string.Empty, "text", 1);
+        yield return new("text", 1, 0, "abc", "tabcext", 4);
 
-        yield return new object[] { "text", 3, 0, null, "text", 3 };
-        yield return new object[] { "text", 3, 0, string.Empty, "text", 3 };
-        yield return new object[] { "text", 3, 0, "abc", "texabct", 6 };
+        yield return new("text", 3, 0, null, "text", 3);
+        yield return new("text", 3, 0, string.Empty, "text", 3);
+        yield return new("text", 3, 0, "abc", "texabct", 6);
 
-        yield return new object[] { "text", 0, 2, null, "xt", 0 };
-        yield return new object[] { "text", 0, 2, string.Empty, "xt", 0 };
-        yield return new object[] { "text", 0, 2, "abc", "abcxt", 3 };
+        yield return new("text", 0, 2, null, "xt", 0);
+        yield return new("text", 0, 2, string.Empty, "xt", 0);
+        yield return new("text", 0, 2, "abc", "abcxt", 3);
 
-        yield return new object[] { "text", 1, 2, null, "tt", 1 };
-        yield return new object[] { "text", 1, 2, string.Empty, "tt", 1 };
-        yield return new object[] { "text", 1, 2, "abc", "tabct", 4 };
+        yield return new("text", 1, 2, null, "tt", 1);
+        yield return new("text", 1, 2, string.Empty, "tt", 1);
+        yield return new("text", 1, 2, "abc", "tabct", 4);
 
-        yield return new object[] { "text", 0, 4, null, string.Empty, 0 };
-        yield return new object[] { "text", 0, 4, string.Empty, string.Empty, 0 };
-        yield return new object[] { "text", 0, 4, "abc", "abc", 3 };
-        yield return new object[] { "text", 0, 4, "abcd", "abcd", 4 };
-        yield return new object[] { "text", 0, 4, "abcde", "abcde", 5 };
+        yield return new("text", 0, 4, null, string.Empty, 0);
+        yield return new("text", 0, 4, string.Empty, string.Empty, 0);
+        yield return new("text", 0, 4, "abc", "abc", 3);
+        yield return new("text", 0, 4, "abcd", "abcd", 4);
+        yield return new("text", 0, 4, "abcde", "abcde", 5);
     }
 
     [WinFormsTheory]
@@ -3240,25 +4056,25 @@ public partial class TextBoxBaseTests
         Assert.False(control.IsHandleCreated);
     }
 
-    public static IEnumerable<object[]> Text_SetWithSelection_TestData()
+    public static IEnumerable<TheoryDataRow<string, int, int, string, string, int, int, string>> Text_SetWithSelection_TestData()
     {
-        yield return new object[] { string.Empty, 0, 2, null, string.Empty, 0, 0, string.Empty };
-        yield return new object[] { string.Empty, 0, 2, "t", "t", 0, 1, "t" };
-        yield return new object[] { string.Empty, 0, 2, "text", "text", 0, 2, "te" };
+        yield return new(string.Empty, 0, 2, null, string.Empty, 0, 0, string.Empty);
+        yield return new(string.Empty, 0, 2, "t", "t", 0, 1, "t");
+        yield return new(string.Empty, 0, 2, "text", "text", 0, 2, "te");
 
-        yield return new object[] { string.Empty, 1, 2, null, string.Empty, 0, 0, string.Empty };
-        yield return new object[] { string.Empty, 1, 2, "t", "t", 0, 1, "t" };
-        yield return new object[] { string.Empty, 1, 2, "text", "text", 0, 2, "te" };
+        yield return new(string.Empty, 1, 2, null, string.Empty, 0, 0, string.Empty);
+        yield return new(string.Empty, 1, 2, "t", "t", 0, 1, "t");
+        yield return new(string.Empty, 1, 2, "text", "text", 0, 2, "te");
 
-        yield return new object[] { "text", 0, 2, null, string.Empty, 0, 0, string.Empty };
-        yield return new object[] { "text", 0, 2, "t", "t", 0, 1, "t" };
-        yield return new object[] { "text", 0, 2, "te", "te", 0, 2, "te" };
-        yield return new object[] { "text", 0, 2, "tex", "tex", 0, 2, "te" };
+        yield return new("text", 0, 2, null, string.Empty, 0, 0, string.Empty);
+        yield return new("text", 0, 2, "t", "t", 0, 1, "t");
+        yield return new("text", 0, 2, "te", "te", 0, 2, "te");
+        yield return new("text", 0, 2, "tex", "tex", 0, 2, "te");
 
-        yield return new object[] { "text", 1, 2, null, string.Empty, 0, 0, string.Empty };
-        yield return new object[] { "text", 1, 2, "t", "t", 1, 0, string.Empty };
-        yield return new object[] { "text", 1, 2, "te", "te", 1, 1, "e" };
-        yield return new object[] { "text", 1, 2, "tex", "tex", 1, 2, "ex" };
+        yield return new("text", 1, 2, null, string.Empty, 0, 0, string.Empty);
+        yield return new("text", 1, 2, "t", "t", 1, 0, string.Empty);
+        yield return new("text", 1, 2, "te", "te", 1, 1, "e");
+        yield return new("text", 1, 2, "tex", "tex", 1, 2, "ex");
     }
 
     [WinFormsTheory]
@@ -3407,25 +4223,25 @@ public partial class TextBoxBaseTests
         Assert.Equal(0, createdCallCount);
     }
 
-    public static IEnumerable<object[]> Text_SetWithSelectionWithHandle_TestData()
+    public static IEnumerable<TheoryDataRow<string, int, int, string, string>> Text_SetWithSelectionWithHandle_TestData()
     {
-        yield return new object[] { string.Empty, 0, 2, null, string.Empty };
-        yield return new object[] { string.Empty, 0, 2, "t", "t" };
-        yield return new object[] { string.Empty, 0, 2, "text", "text" };
+        yield return new(string.Empty, 0, 2, null, string.Empty);
+        yield return new(string.Empty, 0, 2, "t", "t");
+        yield return new(string.Empty, 0, 2, "text", "text");
 
-        yield return new object[] { string.Empty, 1, 2, null, string.Empty };
-        yield return new object[] { string.Empty, 1, 2, "t", "t" };
-        yield return new object[] { string.Empty, 1, 2, "text", "text" };
+        yield return new(string.Empty, 1, 2, null, string.Empty);
+        yield return new(string.Empty, 1, 2, "t", "t");
+        yield return new(string.Empty, 1, 2, "text", "text");
 
-        yield return new object[] { "text", 0, 2, null, string.Empty };
-        yield return new object[] { "text", 0, 2, "t", "t" };
-        yield return new object[] { "text", 0, 2, "te", "te" };
-        yield return new object[] { "text", 0, 2, "tex", "tex" };
+        yield return new("text", 0, 2, null, string.Empty);
+        yield return new("text", 0, 2, "t", "t");
+        yield return new("text", 0, 2, "te", "te");
+        yield return new("text", 0, 2, "tex", "tex");
 
-        yield return new object[] { "text", 1, 2, null, string.Empty };
-        yield return new object[] { "text", 1, 2, "t", "t" };
-        yield return new object[] { "text", 1, 2, "te", "te" };
-        yield return new object[] { "text", 1, 2, "tex", "tex" };
+        yield return new("text", 1, 2, null, string.Empty);
+        yield return new("text", 1, 2, "t", "t");
+        yield return new("text", 1, 2, "te", "te");
+        yield return new("text", 1, 2, "tex", "tex");
     }
 
     [WinFormsTheory]
@@ -4243,11 +5059,11 @@ public partial class TextBoxBaseTests
         Assert.Equal(AutoSizeMode.GrowOnly, control.GetAutoSizeMode());
     }
 
-    public static IEnumerable<object[]> GetCharFromPosition_TestData()
+    public static IEnumerable<TheoryDataRow<Point>> GetCharFromPosition_TestData()
     {
-        yield return new object[] { Point.Empty };
-        yield return new object[] { new Point(-1, -2) };
-        yield return new object[] { new Point(1, 2) };
+        yield return new(Point.Empty);
+        yield return new(new Point(-1, -2));
+        yield return new(new Point(1, 2));
     }
 
     [WinFormsTheory]
@@ -4271,17 +5087,19 @@ public partial class TextBoxBaseTests
         Assert.True(control.IsHandleCreated);
     }
 
-    public static IEnumerable<object[]> GetCharFromPosition_NotEmptyInvalid_TestData()
+    public static IEnumerable<TheoryDataRow<Point, string>> GetCharFromPosition_NotEmptyInvalid_TestData()
     {
-        yield return new object[] { Point.Empty, "T" };
-        yield return new object[] { new Point(-1, -2), "t" };
-        yield return new object[] { new Point(1, 2), "T" };
-        yield return new object[] { new Point(int.MaxValue, int.MaxValue), "t" };
+        yield return new(Point.Empty, "T");
+        yield return new(new Point(-1, -2), "t");
+        yield return new(new Point(1, 2), "T");
+        yield return new(new Point(int.MaxValue, int.MaxValue), "t");
     }
 
     [WinFormsTheory]
     [MemberData(nameof(GetCharFromPosition_NotEmptyInvalid_TestData))]
+#pragma warning disable xUnit1039 // Preserve the original string rows for xUnit's char argument conversion.
     public void TextBoxBase_GetCharFromPosition_InvokeNotEmptyInvalid_Success(Point pt, char expected)
+#pragma warning restore xUnit1039
     {
         using SubTextBox control = new()
         {
@@ -4335,7 +5153,9 @@ public partial class TextBoxBaseTests
 
     [WinFormsTheory]
     [MemberData(nameof(GetCharFromPosition_NotEmptyInvalid_TestData))]
+#pragma warning disable xUnit1039 // Preserve the original string rows for xUnit's char argument conversion.
     public void TextBoxBase_GetCharFromPosition_InvokeNotEmptyInvalidWithHandle_Success(Point pt, char expected)
+#pragma warning restore xUnit1039
     {
         using SubTextBox control = new()
         {
@@ -4356,11 +5176,11 @@ public partial class TextBoxBaseTests
         Assert.Equal(0, createdCallCount);
     }
 
-    public static IEnumerable<object[]> GetCharIndexFromPosition_TestData()
+    public static IEnumerable<TheoryDataRow<Point>> GetCharIndexFromPosition_TestData()
     {
-        yield return new object[] { Point.Empty };
-        yield return new object[] { new Point(-1, -2) };
-        yield return new object[] { new Point(1, 2) };
+        yield return new(Point.Empty);
+        yield return new(new Point(-1, -2));
+        yield return new(new Point(1, 2));
     }
 
     [WinFormsTheory]
@@ -4385,12 +5205,12 @@ public partial class TextBoxBaseTests
         Assert.True(control.IsHandleCreated);
     }
 
-    public static IEnumerable<object[]> GetCharIndexFromPosition_NotEmptyInvalid_TestData()
+    public static IEnumerable<TheoryDataRow<Point, int>> GetCharIndexFromPosition_NotEmptyInvalid_TestData()
     {
-        yield return new object[] { Point.Empty, 0 };
-        yield return new object[] { new Point(-1, -2), 3 };
-        yield return new object[] { new Point(1, 2), 0 };
-        yield return new object[] { new Point(int.MaxValue, int.MaxValue), 3 };
+        yield return new(Point.Empty, 0);
+        yield return new(new Point(-1, -2), 3);
+        yield return new(new Point(1, 2), 0);
+        yield return new(new Point(int.MaxValue, int.MaxValue), 3);
     }
 
     [WinFormsTheory]
@@ -4471,22 +5291,22 @@ public partial class TextBoxBaseTests
         Assert.Equal(0, createdCallCount);
     }
 
-    public static IEnumerable<object[]> GetCharIndexFromPosition_CustomCharFromPos_TestData()
+    public static IEnumerable<TheoryDataRow<string, IntPtr, int>> GetCharIndexFromPosition_CustomCharFromPos_TestData()
     {
-        yield return new object[] { string.Empty, (IntPtr)(-1), 0 };
-        yield return new object[] { string.Empty, (IntPtr)0, 0 };
-        yield return new object[] { string.Empty, (IntPtr)1, 0 };
-        yield return new object[] { string.Empty, (IntPtr)short.MaxValue, 0 };
-        yield return new object[] { string.Empty, (IntPtr)int.MaxValue, 0 };
+        yield return new(string.Empty, (IntPtr)(-1), 0);
+        yield return new(string.Empty, (IntPtr)0, 0);
+        yield return new(string.Empty, (IntPtr)1, 0);
+        yield return new(string.Empty, (IntPtr)short.MaxValue, 0);
+        yield return new(string.Empty, (IntPtr)int.MaxValue, 0);
 
-        yield return new object[] { "text", (IntPtr)(-1), 3 };
-        yield return new object[] { "text", (IntPtr)0, 0 };
-        yield return new object[] { "text", (IntPtr)1, 1 };
-        yield return new object[] { "text", (IntPtr)3, 3 };
-        yield return new object[] { "text", (IntPtr)4, 3 };
-        yield return new object[] { "text", PARAM.FromLowHigh(1, 2), 1 };
-        yield return new object[] { "text", (IntPtr)short.MaxValue, 3 };
-        yield return new object[] { "text", (IntPtr)int.MaxValue, 3 };
+        yield return new("text", (IntPtr)(-1), 3);
+        yield return new("text", (IntPtr)0, 0);
+        yield return new("text", (IntPtr)1, 1);
+        yield return new("text", (IntPtr)3, 3);
+        yield return new("text", (IntPtr)4, 3);
+        yield return new("text", PARAM.FromLowHigh(1, 2), 1);
+        yield return new("text", (IntPtr)short.MaxValue, 3);
+        yield return new("text", (IntPtr)int.MaxValue, 3);
     }
 
     [WinFormsTheory]
@@ -4583,14 +5403,14 @@ public partial class TextBoxBaseTests
         Assert.Equal(0, createdCallCount);
     }
 
-    public static IEnumerable<object[]> GetFirstCharIndexFromLine_CustomLineFromChar_TestData()
+    public static IEnumerable<TheoryDataRow<IntPtr, int>> GetFirstCharIndexFromLine_CustomLineFromChar_TestData()
     {
-        yield return new object[] { (IntPtr)(-1), -1 };
-        yield return new object[] { IntPtr.Zero, 0 };
-        yield return new object[] { (IntPtr)1, 1 };
-        yield return new object[] { (IntPtr)int.MaxValue, 0x7FFFFFFF };
-        yield return new object[] { PARAM.FromLowHigh(1, 2), 0x20001 };
-        yield return new object[] { PARAM.FromLowHigh(int.MaxValue, int.MaxValue), -1 };
+        yield return new((IntPtr)(-1), -1);
+        yield return new(IntPtr.Zero, 0);
+        yield return new((IntPtr)1, 1);
+        yield return new((IntPtr)int.MaxValue, 0x7FFFFFFF);
+        yield return new(PARAM.FromLowHigh(1, 2), 0x20001);
+        yield return new(PARAM.FromLowHigh(int.MaxValue, int.MaxValue), -1);
     }
 
     [WinFormsTheory]
@@ -4673,14 +5493,14 @@ public partial class TextBoxBaseTests
         Assert.Equal(0, createdCallCount);
     }
 
-    public static IEnumerable<object[]> GetFirstCharIndexOfCurrentLine_CustomLineFromChar_TestData()
+    public static IEnumerable<TheoryDataRow<IntPtr, int>> GetFirstCharIndexOfCurrentLine_CustomLineFromChar_TestData()
     {
-        yield return new object[] { (IntPtr)(-1), -1 };
-        yield return new object[] { IntPtr.Zero, 0 };
-        yield return new object[] { (IntPtr)1, 1 };
-        yield return new object[] { (IntPtr)int.MaxValue, 0x7FFFFFFF };
-        yield return new object[] { PARAM.FromLowHigh(1, 2), 0x20001 };
-        yield return new object[] { PARAM.FromLowHigh(int.MaxValue, int.MaxValue), -1 };
+        yield return new((IntPtr)(-1), -1);
+        yield return new(IntPtr.Zero, 0);
+        yield return new((IntPtr)1, 1);
+        yield return new((IntPtr)int.MaxValue, 0x7FFFFFFF);
+        yield return new(PARAM.FromLowHigh(1, 2), 0x20001);
+        yield return new(PARAM.FromLowHigh(int.MaxValue, int.MaxValue), -1);
     }
 
     [WinFormsTheory]
@@ -4792,14 +5612,14 @@ public partial class TextBoxBaseTests
         Assert.Equal(0, createdCallCount);
     }
 
-    public static IEnumerable<object[]> GetLineFromCharIndex_CustomLineFromChar_TestData()
+    public static IEnumerable<TheoryDataRow<IntPtr, int>> GetLineFromCharIndex_CustomLineFromChar_TestData()
     {
-        yield return new object[] { (IntPtr)(-1), -1 };
-        yield return new object[] { IntPtr.Zero, 0 };
-        yield return new object[] { (IntPtr)1, 1 };
-        yield return new object[] { (IntPtr)int.MaxValue, 0x7FFFFFFF };
-        yield return new object[] { PARAM.FromLowHigh(1, 2), 0x20001 };
-        yield return new object[] { PARAM.FromLowHigh(int.MaxValue, int.MaxValue), -1 };
+        yield return new((IntPtr)(-1), -1);
+        yield return new(IntPtr.Zero, 0);
+        yield return new((IntPtr)1, 1);
+        yield return new((IntPtr)int.MaxValue, 0x7FFFFFFF);
+        yield return new(PARAM.FromLowHigh(1, 2), 0x20001);
+        yield return new(PARAM.FromLowHigh(int.MaxValue, int.MaxValue), -1);
     }
 
     [WinFormsTheory]
@@ -4949,13 +5769,13 @@ public partial class TextBoxBaseTests
         Assert.Equal(0, createdCallCount);
     }
 
-    public static IEnumerable<object[]> GetPositionFromCharIndex_CustomPosFromChar_TestData()
+    public static IEnumerable<TheoryDataRow<IntPtr, Point>> GetPositionFromCharIndex_CustomPosFromChar_TestData()
     {
-        yield return new object[] { IntPtr.Zero, Point.Empty };
-        yield return new object[] { (IntPtr)1, new Point(1, 0) };
-        yield return new object[] { PARAM.FromLowHigh(1, 2), new Point(1, 2) };
-        yield return new object[] { PARAM.FromLowHigh(-1, -2), new Point(-1, -2) };
-        yield return new object[] { PARAM.FromLowHigh(int.MaxValue, int.MaxValue), new Point(-1, -1) };
+        yield return new(IntPtr.Zero, Point.Empty);
+        yield return new((IntPtr)1, new Point(1, 0));
+        yield return new(PARAM.FromLowHigh(1, 2), new Point(1, 2));
+        yield return new(PARAM.FromLowHigh(-1, -2), new Point(-1, -2));
+        yield return new(PARAM.FromLowHigh(int.MaxValue, int.MaxValue), new Point(-1, -1));
     }
 
     [WinFormsTheory]
@@ -4989,29 +5809,29 @@ public partial class TextBoxBaseTests
         }
     }
 
-    public static IEnumerable<object[]> GetPreferredSize_TestData()
+    public static IEnumerable<TheoryDataRow<bool, bool, BorderStyle, Size, Size>> GetPreferredSize_TestData()
     {
         foreach (bool multiline in new bool[] { true, false })
         {
             foreach (bool wordWrap in new bool[] { true, false })
             {
-                yield return new object[] { multiline, wordWrap, BorderStyle.Fixed3D, Size.Empty, new Size(4, s_preferredHeight) };
-                yield return new object[] { multiline, wordWrap, BorderStyle.Fixed3D, new Size(-1, -2), new Size(4, s_preferredHeight) };
-                yield return new object[] { multiline, wordWrap, BorderStyle.Fixed3D, new Size(10, 20), new Size(4, s_preferredHeight) };
-                yield return new object[] { multiline, wordWrap, BorderStyle.Fixed3D, new Size(30, 40), new Size(4, s_preferredHeight) };
-                yield return new object[] { multiline, wordWrap, BorderStyle.Fixed3D, new Size(int.MaxValue, int.MaxValue), new Size(4, s_preferredHeight) };
+                yield return new(multiline, wordWrap, BorderStyle.Fixed3D, Size.Empty, new Size(4, s_preferredHeight));
+                yield return new(multiline, wordWrap, BorderStyle.Fixed3D, new Size(-1, -2), new Size(4, s_preferredHeight));
+                yield return new(multiline, wordWrap, BorderStyle.Fixed3D, new Size(10, 20), new Size(4, s_preferredHeight));
+                yield return new(multiline, wordWrap, BorderStyle.Fixed3D, new Size(30, 40), new Size(4, s_preferredHeight));
+                yield return new(multiline, wordWrap, BorderStyle.Fixed3D, new Size(int.MaxValue, int.MaxValue), new Size(4, s_preferredHeight));
 
-                yield return new object[] { multiline, wordWrap, BorderStyle.FixedSingle, Size.Empty, new Size(4, s_preferredHeight) };
-                yield return new object[] { multiline, wordWrap, BorderStyle.FixedSingle, new Size(-1, -2), new Size(4, s_preferredHeight) };
-                yield return new object[] { multiline, wordWrap, BorderStyle.FixedSingle, new Size(10, 20), new Size(4, s_preferredHeight) };
-                yield return new object[] { multiline, wordWrap, BorderStyle.FixedSingle, new Size(30, 40), new Size(4, s_preferredHeight) };
-                yield return new object[] { multiline, wordWrap, BorderStyle.FixedSingle, new Size(int.MaxValue, int.MaxValue), new Size(4, s_preferredHeight) };
+                yield return new(multiline, wordWrap, BorderStyle.FixedSingle, Size.Empty, new Size(4, s_preferredHeight));
+                yield return new(multiline, wordWrap, BorderStyle.FixedSingle, new Size(-1, -2), new Size(4, s_preferredHeight));
+                yield return new(multiline, wordWrap, BorderStyle.FixedSingle, new Size(10, 20), new Size(4, s_preferredHeight));
+                yield return new(multiline, wordWrap, BorderStyle.FixedSingle, new Size(30, 40), new Size(4, s_preferredHeight));
+                yield return new(multiline, wordWrap, BorderStyle.FixedSingle, new Size(int.MaxValue, int.MaxValue), new Size(4, s_preferredHeight));
 
-                yield return new object[] { multiline, wordWrap, BorderStyle.None, Size.Empty, new Size(0, Control.DefaultFont.Height) };
-                yield return new object[] { multiline, wordWrap, BorderStyle.None, new Size(-1, -2), new Size(0, Control.DefaultFont.Height) };
-                yield return new object[] { multiline, wordWrap, BorderStyle.None, new Size(10, 20), new Size(0, Control.DefaultFont.Height) };
-                yield return new object[] { multiline, wordWrap, BorderStyle.None, new Size(30, 40), new Size(0, Control.DefaultFont.Height) };
-                yield return new object[] { multiline, wordWrap, BorderStyle.None, new Size(int.MaxValue, int.MaxValue), new Size(0, Control.DefaultFont.Height) };
+                yield return new(multiline, wordWrap, BorderStyle.None, Size.Empty, new Size(0, Control.DefaultFont.Height));
+                yield return new(multiline, wordWrap, BorderStyle.None, new Size(-1, -2), new Size(0, Control.DefaultFont.Height));
+                yield return new(multiline, wordWrap, BorderStyle.None, new Size(10, 20), new Size(0, Control.DefaultFont.Height));
+                yield return new(multiline, wordWrap, BorderStyle.None, new Size(30, 40), new Size(0, Control.DefaultFont.Height));
+                yield return new(multiline, wordWrap, BorderStyle.None, new Size(int.MaxValue, int.MaxValue), new Size(0, Control.DefaultFont.Height));
             }
         }
     }
@@ -5036,43 +5856,90 @@ public partial class TextBoxBaseTests
 
     [WinFormsTheory]
     [MemberData(nameof(GetPreferredSize_TestData))]
-    public void TextBox_GetPreferredSize_InvokeWithPadding_ReturnsExpected(bool multiline, bool wordWrap, BorderStyle borderStyle, Size proposedSize, Size expected)
+    public void TextBox_GetPreferredSize_InvokeWithPaddingWithoutModernVisualStyles_IncludesPadding(bool multiline, bool wordWrap, BorderStyle borderStyle, Size proposedSize, Size expected)
     {
         Padding padding = new(1, 2, 3, 4);
+        expected += padding.Size;
         using SubTextBox control = new()
         {
+            VisualStylesMode = VisualStylesMode.Classic,
             Padding = padding,
             Multiline = multiline,
             WordWrap = wordWrap,
             BorderStyle = borderStyle
         };
-        Assert.Equal(expected + padding.Size, control.GetPreferredSize(proposedSize));
+        Assert.Equal(expected, control.GetPreferredSize(proposedSize));
         Assert.False(control.IsHandleCreated);
 
         // Call again.
-        Assert.Equal(expected + padding.Size, control.GetPreferredSize(proposedSize));
+        Assert.Equal(expected, control.GetPreferredSize(proposedSize));
         Assert.False(control.IsHandleCreated);
     }
 
-    public static IEnumerable<object[]> GetPreferredSize_WithText_TestData()
+    [WinFormsTheory]
+    [InlineData(VisualStylesMode.Net11)]
+    [InlineData(VisualStylesMode.Latest)]
+    public void TextBoxBase_Padding_WithModernVisualStyles_ChangesPreferredSize(VisualStylesMode visualStylesMode)
     {
-        yield return new object[] { BorderStyle.Fixed3D, Size.Empty, 4, s_preferredHeight };
-        yield return new object[] { BorderStyle.Fixed3D, new Size(-1, -2), 4, s_preferredHeight };
-        yield return new object[] { BorderStyle.Fixed3D, new Size(10, 20), 4, s_preferredHeight };
-        yield return new object[] { BorderStyle.Fixed3D, new Size(30, 40), 4, s_preferredHeight };
-        yield return new object[] { BorderStyle.Fixed3D, new Size(int.MaxValue, int.MaxValue), 4, s_preferredHeight };
+        Padding padding = new(1, 2, 3, 4);
+        Size proposedSize = new(200, 80);
 
-        yield return new object[] { BorderStyle.FixedSingle, Size.Empty, 4, s_preferredHeight };
-        yield return new object[] { BorderStyle.FixedSingle, new Size(-1, -2), 4, s_preferredHeight };
-        yield return new object[] { BorderStyle.FixedSingle, new Size(10, 20), 4, s_preferredHeight };
-        yield return new object[] { BorderStyle.FixedSingle, new Size(30, 40), 4, s_preferredHeight };
-        yield return new object[] { BorderStyle.FixedSingle, new Size(int.MaxValue, int.MaxValue), 4, s_preferredHeight };
+        using TextBox baseline = new()
+        {
+            VisualStylesMode = visualStylesMode
+        };
 
-        yield return new object[] { BorderStyle.None, Size.Empty, 0, Control.DefaultFont.Height };
-        yield return new object[] { BorderStyle.None, new Size(-1, -2), 0, Control.DefaultFont.Height };
-        yield return new object[] { BorderStyle.None, new Size(10, 20), 0, Control.DefaultFont.Height };
-        yield return new object[] { BorderStyle.None, new Size(30, 40), 0, Control.DefaultFont.Height };
-        yield return new object[] { BorderStyle.None, new Size(int.MaxValue, int.MaxValue), 0, Control.DefaultFont.Height };
+        using TextBox padded = new()
+        {
+            VisualStylesMode = visualStylesMode,
+            Padding = padding
+        };
+
+        Size baselinePreferredSize = baseline.GetPreferredSize(proposedSize);
+        Size paddedPreferredSize = padded.GetPreferredSize(proposedSize);
+
+        Assert.Equal(baselinePreferredSize.Width + padding.Horizontal, paddedPreferredSize.Width);
+        Assert.Equal(baselinePreferredSize.Height + padding.Vertical, paddedPreferredSize.Height);
+    }
+
+    [WinFormsTheory]
+    [InlineData(VisualStylesMode.Net11)]
+    [InlineData(VisualStylesMode.Latest)]
+    public void TextBoxBase_Padding_WithModernVisualStyles_ChangesVisualStylesPadding(VisualStylesMode visualStylesMode)
+    {
+        Padding padding = new(1, 2, 3, 4);
+
+        using SubTextBox baseline = new() { VisualStylesMode = visualStylesMode };
+        using SubTextBox padded = new() { VisualStylesMode = visualStylesMode, Padding = padding };
+
+        Padding baselineVisualStylesPadding = baseline.GetVisualStylesPaddingCore(includeScrollbars: false);
+        Padding paddedVisualStylesPadding = padded.GetVisualStylesPaddingCore(includeScrollbars: false);
+
+        Assert.Equal(baselineVisualStylesPadding.Left + padding.Left, paddedVisualStylesPadding.Left);
+        Assert.Equal(baselineVisualStylesPadding.Top + padding.Top, paddedVisualStylesPadding.Top);
+        Assert.Equal(baselineVisualStylesPadding.Right + padding.Right, paddedVisualStylesPadding.Right);
+        Assert.Equal(baselineVisualStylesPadding.Bottom + padding.Bottom, paddedVisualStylesPadding.Bottom);
+    }
+
+    public static IEnumerable<TheoryDataRow<BorderStyle, Size, int, int>> GetPreferredSize_WithText_TestData()
+    {
+        yield return new(BorderStyle.Fixed3D, Size.Empty, 4, s_preferredHeight);
+        yield return new(BorderStyle.Fixed3D, new Size(-1, -2), 4, s_preferredHeight);
+        yield return new(BorderStyle.Fixed3D, new Size(10, 20), 4, s_preferredHeight);
+        yield return new(BorderStyle.Fixed3D, new Size(30, 40), 4, s_preferredHeight);
+        yield return new(BorderStyle.Fixed3D, new Size(int.MaxValue, int.MaxValue), 4, s_preferredHeight);
+
+        yield return new(BorderStyle.FixedSingle, Size.Empty, 4, s_preferredHeight);
+        yield return new(BorderStyle.FixedSingle, new Size(-1, -2), 4, s_preferredHeight);
+        yield return new(BorderStyle.FixedSingle, new Size(10, 20), 4, s_preferredHeight);
+        yield return new(BorderStyle.FixedSingle, new Size(30, 40), 4, s_preferredHeight);
+        yield return new(BorderStyle.FixedSingle, new Size(int.MaxValue, int.MaxValue), 4, s_preferredHeight);
+
+        yield return new(BorderStyle.None, Size.Empty, 0, Control.DefaultFont.Height);
+        yield return new(BorderStyle.None, new Size(-1, -2), 0, Control.DefaultFont.Height);
+        yield return new(BorderStyle.None, new Size(10, 20), 0, Control.DefaultFont.Height);
+        yield return new(BorderStyle.None, new Size(30, 40), 0, Control.DefaultFont.Height);
+        yield return new(BorderStyle.None, new Size(int.MaxValue, int.MaxValue), 0, Control.DefaultFont.Height);
     }
 
     [WinFormsTheory]
@@ -5176,7 +6043,7 @@ public partial class TextBoxBaseTests
         Assert.False(control.GetTopLevel());
     }
 
-    public static IEnumerable<object[]> IsInputKey_TestData()
+    public static IEnumerable<TheoryDataRow<bool, bool, bool, Keys, bool>> IsInputKey_TestData()
     {
         foreach (bool multiline in new bool[] { true, false })
         {
@@ -5184,20 +6051,20 @@ public partial class TextBoxBaseTests
             {
                 foreach (bool readOnly in new bool[] { true, false })
                 {
-                    yield return new object[] { multiline, acceptsTab, readOnly, Keys.Tab, multiline && acceptsTab };
-                    yield return new object[] { multiline, acceptsTab, readOnly, Keys.Tab | Keys.Control, false };
-                    yield return new object[] { multiline, acceptsTab, readOnly, Keys.Tab | Keys.Alt, false };
-                    yield return new object[] { multiline, acceptsTab, readOnly, Keys.Escape, false };
-                    yield return new object[] { multiline, acceptsTab, readOnly, Keys.Escape | Keys.Alt, false };
-                    yield return new object[] { multiline, acceptsTab, readOnly, Keys.Back | Keys.Alt, false };
-                    yield return new object[] { multiline, acceptsTab, readOnly, Keys.PageUp, true };
-                    yield return new object[] { multiline, acceptsTab, readOnly, Keys.PageUp | Keys.Alt, false };
-                    yield return new object[] { multiline, acceptsTab, readOnly, Keys.PageDown, true };
-                    yield return new object[] { multiline, acceptsTab, readOnly, Keys.PageDown | Keys.Alt, false };
-                    yield return new object[] { multiline, acceptsTab, readOnly, Keys.Home, true };
-                    yield return new object[] { multiline, acceptsTab, readOnly, Keys.Home | Keys.Alt, false };
-                    yield return new object[] { multiline, acceptsTab, readOnly, Keys.End, true };
-                    yield return new object[] { multiline, acceptsTab, readOnly, Keys.End | Keys.Alt, false };
+                    yield return new(multiline, acceptsTab, readOnly, Keys.Tab, multiline && acceptsTab);
+                    yield return new(multiline, acceptsTab, readOnly, Keys.Tab | Keys.Control, false);
+                    yield return new(multiline, acceptsTab, readOnly, Keys.Tab | Keys.Alt, false);
+                    yield return new(multiline, acceptsTab, readOnly, Keys.Escape, false);
+                    yield return new(multiline, acceptsTab, readOnly, Keys.Escape | Keys.Alt, false);
+                    yield return new(multiline, acceptsTab, readOnly, Keys.Back | Keys.Alt, false);
+                    yield return new(multiline, acceptsTab, readOnly, Keys.PageUp, true);
+                    yield return new(multiline, acceptsTab, readOnly, Keys.PageUp | Keys.Alt, false);
+                    yield return new(multiline, acceptsTab, readOnly, Keys.PageDown, true);
+                    yield return new(multiline, acceptsTab, readOnly, Keys.PageDown | Keys.Alt, false);
+                    yield return new(multiline, acceptsTab, readOnly, Keys.Home, true);
+                    yield return new(multiline, acceptsTab, readOnly, Keys.Home | Keys.Alt, false);
+                    yield return new(multiline, acceptsTab, readOnly, Keys.End, true);
+                    yield return new(multiline, acceptsTab, readOnly, Keys.End | Keys.Alt, false);
                 }
             }
         }
@@ -5447,12 +6314,12 @@ public partial class TextBoxBaseTests
         Assert.False(control.IsHandleCreated);
     }
 
-    public static IEnumerable<object[]> OnHandleDestroyed_TestData()
+    public static IEnumerable<TheoryDataRow<bool, EventArgs>> OnHandleDestroyed_TestData()
     {
         foreach (bool modified in new bool[] { true, false })
         {
-            yield return new object[] { modified, null };
-            yield return new object[] { modified, new EventArgs() };
+            yield return new(modified, null);
+            yield return new(modified, new EventArgs());
         }
     }
 
@@ -5581,18 +6448,18 @@ public partial class TextBoxBaseTests
         Assert.Equal(1, callCount);
     }
 
-    public static IEnumerable<object[]> OnMouseUp_TestData()
+    public static IEnumerable<TheoryDataRow<MouseEventArgs>> OnMouseUp_TestData()
     {
-        yield return new object[] { null };
-        yield return new object[] { new MouseEventArgs(MouseButtons.None, 0, 0, 0, 0) };
-        yield return new object[] { new MouseEventArgs(MouseButtons.Left, 0, 0, 0, 0) };
-        yield return new object[] { new MouseEventArgs(MouseButtons.Right, 0, 0, 0, 0) };
-        yield return new object[] { new MouseEventArgs(MouseButtons.Left, 1, 0, 0, 0) };
-        yield return new object[] { new MouseEventArgs(MouseButtons.Right, 1, 0, 0, 0) };
-        yield return new object[] { new MouseEventArgs(MouseButtons.Left, 2, 0, 0, 0) };
-        yield return new object[] { new MouseEventArgs(MouseButtons.Right, 2, 0, 0, 0) };
-        yield return new object[] { new MouseEventArgs(MouseButtons.Left, 3, 0, 0, 0) };
-        yield return new object[] { new MouseEventArgs(MouseButtons.Right, 3, 0, 0, 0) };
+        yield return new(null);
+        yield return new(new MouseEventArgs(MouseButtons.None, 0, 0, 0, 0));
+        yield return new(new MouseEventArgs(MouseButtons.Left, 0, 0, 0, 0));
+        yield return new(new MouseEventArgs(MouseButtons.Right, 0, 0, 0, 0));
+        yield return new(new MouseEventArgs(MouseButtons.Left, 1, 0, 0, 0));
+        yield return new(new MouseEventArgs(MouseButtons.Right, 1, 0, 0, 0));
+        yield return new(new MouseEventArgs(MouseButtons.Left, 2, 0, 0, 0));
+        yield return new(new MouseEventArgs(MouseButtons.Right, 2, 0, 0, 0));
+        yield return new(new MouseEventArgs(MouseButtons.Left, 3, 0, 0, 0));
+        yield return new(new MouseEventArgs(MouseButtons.Right, 3, 0, 0, 0));
     }
 
     [WinFormsTheory]
@@ -5801,43 +6668,43 @@ public partial class TextBoxBaseTests
         Assert.False(control.IsHandleCreated);
     }
 
-    public static IEnumerable<object[]> ProcessCmdKey_TestData()
+    public static IEnumerable<TheoryDataRow<bool, bool, Keys, bool>> ProcessCmdKey_TestData()
     {
         foreach (bool shortcutsEnabled in new bool[] { true, false })
         {
             foreach (bool readOnly in new bool[] { true, false })
             {
-                yield return new object[] { shortcutsEnabled, readOnly, Keys.None, false };
-                yield return new object[] { shortcutsEnabled, readOnly, Keys.A, false };
+                yield return new(shortcutsEnabled, readOnly, Keys.None, false);
+                yield return new(shortcutsEnabled, readOnly, Keys.A, false);
 
-                yield return new object[] { shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlZ, !shortcutsEnabled };
-                yield return new object[] { shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlC, !shortcutsEnabled };
-                yield return new object[] { shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlX, !shortcutsEnabled };
-                yield return new object[] { shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlV, !shortcutsEnabled };
-                yield return new object[] { shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlA, true };
-                yield return new object[] { shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlL, !shortcutsEnabled || readOnly };
-                yield return new object[] { shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlR, !shortcutsEnabled || readOnly };
-                yield return new object[] { shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlE, !shortcutsEnabled || readOnly };
-                yield return new object[] { shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlY, !shortcutsEnabled };
-                yield return new object[] { shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlDel, !shortcutsEnabled };
-                yield return new object[] { shortcutsEnabled, readOnly, (Keys)Shortcut.ShiftDel, !shortcutsEnabled };
-                yield return new object[] { shortcutsEnabled, readOnly, (Keys)Shortcut.ShiftIns, !shortcutsEnabled };
-                yield return new object[] { shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlJ, !shortcutsEnabled || readOnly };
+                yield return new(shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlZ, !shortcutsEnabled);
+                yield return new(shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlC, !shortcutsEnabled);
+                yield return new(shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlX, !shortcutsEnabled);
+                yield return new(shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlV, !shortcutsEnabled);
+                yield return new(shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlA, true);
+                yield return new(shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlL, !shortcutsEnabled || readOnly);
+                yield return new(shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlR, !shortcutsEnabled || readOnly);
+                yield return new(shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlE, !shortcutsEnabled || readOnly);
+                yield return new(shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlY, !shortcutsEnabled);
+                yield return new(shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlDel, !shortcutsEnabled);
+                yield return new(shortcutsEnabled, readOnly, (Keys)Shortcut.ShiftDel, !shortcutsEnabled);
+                yield return new(shortcutsEnabled, readOnly, (Keys)Shortcut.ShiftIns, !shortcutsEnabled);
+                yield return new(shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlJ, !shortcutsEnabled || readOnly);
 
-                yield return new object[] { shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlZ | Keys.Shift, !shortcutsEnabled };
-                yield return new object[] { shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlC | Keys.Shift, !shortcutsEnabled };
-                yield return new object[] { shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlX | Keys.Shift, !shortcutsEnabled };
-                yield return new object[] { shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlV | Keys.Shift, !shortcutsEnabled };
-                yield return new object[] { shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlA | Keys.Shift, !shortcutsEnabled };
-                yield return new object[] { shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlL | Keys.Shift, !shortcutsEnabled };
-                yield return new object[] { shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlR | Keys.Shift, !shortcutsEnabled };
-                yield return new object[] { shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlE | Keys.Shift, !shortcutsEnabled };
-                yield return new object[] { shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlY | Keys.Shift, !shortcutsEnabled };
-                yield return new object[] { shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlDel | Keys.Shift, !shortcutsEnabled };
-                yield return new object[] { shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlJ | Keys.Shift, !shortcutsEnabled };
+                yield return new(shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlZ | Keys.Shift, !shortcutsEnabled);
+                yield return new(shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlC | Keys.Shift, !shortcutsEnabled);
+                yield return new(shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlX | Keys.Shift, !shortcutsEnabled);
+                yield return new(shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlV | Keys.Shift, !shortcutsEnabled);
+                yield return new(shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlA | Keys.Shift, !shortcutsEnabled);
+                yield return new(shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlL | Keys.Shift, !shortcutsEnabled);
+                yield return new(shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlR | Keys.Shift, !shortcutsEnabled);
+                yield return new(shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlE | Keys.Shift, !shortcutsEnabled);
+                yield return new(shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlY | Keys.Shift, !shortcutsEnabled);
+                yield return new(shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlDel | Keys.Shift, !shortcutsEnabled);
+                yield return new(shortcutsEnabled, readOnly, (Keys)Shortcut.CtrlJ | Keys.Shift, !shortcutsEnabled);
 
-                yield return new object[] { shortcutsEnabled, readOnly, Keys.Control | Keys.Back, !shortcutsEnabled || !readOnly };
-                yield return new object[] { shortcutsEnabled, readOnly, Keys.Control | Keys.Shift | Keys.Back, !shortcutsEnabled || !readOnly };
+                yield return new(shortcutsEnabled, readOnly, Keys.Control | Keys.Back, !shortcutsEnabled || !readOnly);
+                yield return new(shortcutsEnabled, readOnly, Keys.Control | Keys.Shift | Keys.Back, !shortcutsEnabled || !readOnly);
             }
         }
     }
@@ -6137,10 +7004,10 @@ public partial class TextBoxBaseTests
         Assert.Equal(0, createdCallCount);
     }
 
-    public static IEnumerable<object[]> ScrollToCaret_NoGetOleInterface_TestData()
+    public static IEnumerable<TheoryDataRow<IntPtr>> ScrollToCaret_NoGetOleInterface_TestData()
     {
-        yield return new object[] { IntPtr.Zero };
-        yield return new object[] { Marshal.GetIUnknownForObject(new object()) };
+        yield return new(IntPtr.Zero);
+        yield return new(Marshal.GetIUnknownForObject(new object()));
     }
 
     [WinFormsTheory]
@@ -6203,23 +7070,23 @@ public partial class TextBoxBaseTests
         }
     }
 
-    public static IEnumerable<object[]> Select_TestData()
+    public static IEnumerable<TheoryDataRow<string, int, int, int, int, string>> Select_TestData()
     {
-        yield return new object[] { string.Empty, 0, -1, 0, 0, string.Empty };
-        yield return new object[] { string.Empty, 0, 0, 0, 0, string.Empty };
-        yield return new object[] { string.Empty, 0, 1, 0, 0, string.Empty };
-        yield return new object[] { string.Empty, 1, 1, 0, 0, string.Empty };
+        yield return new(string.Empty, 0, -1, 0, 0, string.Empty);
+        yield return new(string.Empty, 0, 0, 0, 0, string.Empty);
+        yield return new(string.Empty, 0, 1, 0, 0, string.Empty);
+        yield return new(string.Empty, 1, 1, 0, 0, string.Empty);
 
-        yield return new object[] { "text", 0, -1, 0, 0, string.Empty };
-        yield return new object[] { "text", 0, 0, 0, 0, string.Empty };
-        yield return new object[] { "text", 0, 1, 0, 1, "t" };
-        yield return new object[] { "text", 1, 2, 1, 2, "ex" };
-        yield return new object[] { "text", 3, 1, 3, 1, "t" };
-        yield return new object[] { "text", 3, 2, 3, 1, "t" };
-        yield return new object[] { "text", 4, 1, 4, 0, string.Empty };
-        yield return new object[] { "text", 5, 1, 4, 0, string.Empty };
-        yield return new object[] { "text", 0, 4, 0, 4, "text" };
-        yield return new object[] { "text", 0, 5, 0, 4, "text" };
+        yield return new("text", 0, -1, 0, 0, string.Empty);
+        yield return new("text", 0, 0, 0, 0, string.Empty);
+        yield return new("text", 0, 1, 0, 1, "t");
+        yield return new("text", 1, 2, 1, 2, "ex");
+        yield return new("text", 3, 1, 3, 1, "t");
+        yield return new("text", 3, 2, 3, 1, "t");
+        yield return new("text", 4, 1, 4, 0, string.Empty);
+        yield return new("text", 5, 1, 4, 0, string.Empty);
+        yield return new("text", 0, 4, 0, 4, "text");
+        yield return new("text", 0, 5, 0, 4, "text");
     }
 
     [WinFormsTheory]
@@ -6445,21 +7312,21 @@ public partial class TextBoxBaseTests
         Assert.Equal(4, selectionEnd);
     }
 
-    public static IEnumerable<object[]> SetBoundsCore_TestData()
+    public static IEnumerable<TheoryDataRow<int, int, int, int, BoundsSpecified, int, int>> SetBoundsCore_TestData()
     {
         foreach (BoundsSpecified specified in Enum.GetValues(typeof(BoundsSpecified)))
         {
-            yield return new object[] { 0, 0, 0, 0, specified, 0, 1 };
-            yield return new object[] { -1, -2, -3, -4, specified, 1, 1 };
-            yield return new object[] { 1, 0, 0, 0, specified, 1, 1 };
-            yield return new object[] { 0, 2, 0, 0, specified, 1, 1 };
-            yield return new object[] { 1, 2, 0, 0, specified, 1, 1 };
-            yield return new object[] { 0, 0, 1, 0, specified, 0, 1 };
-            yield return new object[] { 0, 0, 0, 2, specified, 0, 1 };
-            yield return new object[] { 0, 0, 1, 2, specified, 0, 1 };
-            yield return new object[] { 1, 2, 30, 40, specified, 1, 1 };
-            yield return new object[] { 0, 0, 100, s_preferredHeight, specified, 0, 0 };
-            yield return new object[] { 1, 2, 100, s_preferredHeight, specified, 1, 0 };
+            yield return new(0, 0, 0, 0, specified, 0, 1);
+            yield return new(-1, -2, -3, -4, specified, 1, 1);
+            yield return new(1, 0, 0, 0, specified, 1, 1);
+            yield return new(0, 2, 0, 0, specified, 1, 1);
+            yield return new(1, 2, 0, 0, specified, 1, 1);
+            yield return new(0, 0, 1, 0, specified, 0, 1);
+            yield return new(0, 0, 0, 2, specified, 0, 1);
+            yield return new(0, 0, 1, 2, specified, 0, 1);
+            yield return new(1, 2, 30, 40, specified, 1, 1);
+            yield return new(0, 0, 100, s_preferredHeight, specified, 0, 0);
+            yield return new(1, 2, 100, s_preferredHeight, specified, 1, 0);
         }
     }
 
@@ -6929,20 +7796,20 @@ public partial class TextBoxBaseTests
         Assert.Equal(0, createdCallCount);
     }
 
-    public static IEnumerable<object[]> WndProc_ContextMenuWithoutContextMenuStrip_TestData()
+    public static IEnumerable<TheoryDataRow<Size, bool, IntPtr, IntPtr>> WndProc_ContextMenuWithoutContextMenuStrip_TestData()
     {
         foreach (bool shortcutsEnabled in new bool[] { true, false })
         {
             IntPtr expectedResult = shortcutsEnabled ? IntPtr.Zero : 250;
-            yield return new object[] { new Size(10, 20), shortcutsEnabled, (IntPtr)(-1), expectedResult };
-            yield return new object[] { new Size(10, 20), shortcutsEnabled, PARAM.FromLowHigh(0, 0), expectedResult };
-            yield return new object[] { new Size(10, 20), shortcutsEnabled, PARAM.FromLowHigh(1, 2), expectedResult };
-            yield return new object[] { new Size(10, 20), shortcutsEnabled, PARAM.FromLowHigh(-1, -2), expectedResult };
+            yield return new(new Size(10, 20), shortcutsEnabled, (IntPtr)(-1), expectedResult);
+            yield return new(new Size(10, 20), shortcutsEnabled, PARAM.FromLowHigh(0, 0), expectedResult);
+            yield return new(new Size(10, 20), shortcutsEnabled, PARAM.FromLowHigh(1, 2), expectedResult);
+            yield return new(new Size(10, 20), shortcutsEnabled, PARAM.FromLowHigh(-1, -2), expectedResult);
 
-            yield return new object[] { Size.Empty, shortcutsEnabled, (IntPtr)(-1), expectedResult };
-            yield return new object[] { Size.Empty, shortcutsEnabled, PARAM.FromLowHigh(0, 0), expectedResult };
-            yield return new object[] { Size.Empty, shortcutsEnabled, PARAM.FromLowHigh(1, 2), expectedResult };
-            yield return new object[] { Size.Empty, shortcutsEnabled, PARAM.FromLowHigh(-1, -2), expectedResult };
+            yield return new(Size.Empty, shortcutsEnabled, (IntPtr)(-1), expectedResult);
+            yield return new(Size.Empty, shortcutsEnabled, PARAM.FromLowHigh(0, 0), expectedResult);
+            yield return new(Size.Empty, shortcutsEnabled, PARAM.FromLowHigh(1, 2), expectedResult);
+            yield return new(Size.Empty, shortcutsEnabled, PARAM.FromLowHigh(-1, -2), expectedResult);
         }
     }
 
@@ -6969,7 +7836,7 @@ public partial class TextBoxBaseTests
         }
     }
 
-    public static IEnumerable<object[]> WndProc_ContextMenuWithContextMenuStripWithoutHandle_TestData()
+    public static IEnumerable<TheoryDataRow<Size, bool, IntPtr, IntPtr, bool, bool>> WndProc_ContextMenuWithContextMenuStripWithoutHandle_TestData()
     {
         using Control control = new();
         Point p = control.PointToScreen(new Point(5, 5));
@@ -6978,17 +7845,17 @@ public partial class TextBoxBaseTests
         {
             IntPtr expectedResult = shortcutsEnabled ? IntPtr.Zero : 250;
 
-            yield return new object[] { new Size(10, 20), shortcutsEnabled, (IntPtr)(-1), (IntPtr)250, true, true };
-            yield return new object[] { new Size(10, 20), shortcutsEnabled, PARAM.FromLowHigh(0, 0), expectedResult, false, true };
-            yield return new object[] { new Size(10, 20), shortcutsEnabled, PARAM.FromLowHigh(1, 2), expectedResult, false, true };
-            yield return new object[] { new Size(10, 20), shortcutsEnabled, PARAM.FromLowHigh(p.X, p.Y), (IntPtr)250, true, true };
-            yield return new object[] { new Size(10, 20), shortcutsEnabled, PARAM.FromLowHigh(-1, -2), expectedResult, false, true };
+            yield return new(new Size(10, 20), shortcutsEnabled, (IntPtr)(-1), (IntPtr)250, true, true);
+            yield return new(new Size(10, 20), shortcutsEnabled, PARAM.FromLowHigh(0, 0), expectedResult, false, true);
+            yield return new(new Size(10, 20), shortcutsEnabled, PARAM.FromLowHigh(1, 2), expectedResult, false, true);
+            yield return new(new Size(10, 20), shortcutsEnabled, PARAM.FromLowHigh(p.X, p.Y), (IntPtr)250, true, true);
+            yield return new(new Size(10, 20), shortcutsEnabled, PARAM.FromLowHigh(-1, -2), expectedResult, false, true);
 
-            yield return new object[] { Size.Empty, shortcutsEnabled, (IntPtr)(-1), expectedResult, false, false };
-            yield return new object[] { Size.Empty, shortcutsEnabled, PARAM.FromLowHigh(0, 0), expectedResult, false, true };
-            yield return new object[] { Size.Empty, shortcutsEnabled, PARAM.FromLowHigh(1, 2), expectedResult, false, true };
-            yield return new object[] { Size.Empty, shortcutsEnabled, PARAM.FromLowHigh(p.X, p.Y), expectedResult, false, true };
-            yield return new object[] { Size.Empty, shortcutsEnabled, PARAM.FromLowHigh(-1, -2), expectedResult, false, true };
+            yield return new(Size.Empty, shortcutsEnabled, (IntPtr)(-1), expectedResult, false, false);
+            yield return new(Size.Empty, shortcutsEnabled, PARAM.FromLowHigh(0, 0), expectedResult, false, true);
+            yield return new(Size.Empty, shortcutsEnabled, PARAM.FromLowHigh(1, 2), expectedResult, false, true);
+            yield return new(Size.Empty, shortcutsEnabled, PARAM.FromLowHigh(p.X, p.Y), expectedResult, false, true);
+            yield return new(Size.Empty, shortcutsEnabled, PARAM.FromLowHigh(-1, -2), expectedResult, false, true);
         }
     }
 
@@ -7050,7 +7917,7 @@ public partial class TextBoxBaseTests
         Assert.Equal(0, createdCallCount);
     }
 
-    public static IEnumerable<object[]> WndProc_ContextMenuWithContextMenuStripWithHandle_TestData()
+    public static IEnumerable<TheoryDataRow<Size, bool, IntPtr, IntPtr, bool>> WndProc_ContextMenuWithContextMenuStripWithHandle_TestData()
     {
         using Control control = new();
         Point p = control.PointToScreen(new Point(5, 5));
@@ -7059,17 +7926,17 @@ public partial class TextBoxBaseTests
         {
             IntPtr expectedResult = shortcutsEnabled ? IntPtr.Zero : 250;
 
-            yield return new object[] { new Size(10, 20), shortcutsEnabled, (IntPtr)(-1), (IntPtr)250, true };
-            yield return new object[] { new Size(10, 20), shortcutsEnabled, PARAM.FromLowHigh(0, 0), expectedResult, false };
-            yield return new object[] { new Size(10, 20), shortcutsEnabled, PARAM.FromLowHigh(1, 2), expectedResult, false };
-            yield return new object[] { new Size(10, 20), shortcutsEnabled, PARAM.FromLowHigh(p.X, p.Y), (IntPtr)250, true };
-            yield return new object[] { new Size(10, 20), shortcutsEnabled, PARAM.FromLowHigh(-1, -2), expectedResult, false };
+            yield return new(new Size(10, 20), shortcutsEnabled, (IntPtr)(-1), (IntPtr)250, true);
+            yield return new(new Size(10, 20), shortcutsEnabled, PARAM.FromLowHigh(0, 0), expectedResult, false);
+            yield return new(new Size(10, 20), shortcutsEnabled, PARAM.FromLowHigh(1, 2), expectedResult, false);
+            yield return new(new Size(10, 20), shortcutsEnabled, PARAM.FromLowHigh(p.X, p.Y), (IntPtr)250, true);
+            yield return new(new Size(10, 20), shortcutsEnabled, PARAM.FromLowHigh(-1, -2), expectedResult, false);
 
-            yield return new object[] { Size.Empty, shortcutsEnabled, (IntPtr)(-1), expectedResult, false };
-            yield return new object[] { Size.Empty, shortcutsEnabled, PARAM.FromLowHigh(0, 0), expectedResult, false };
-            yield return new object[] { Size.Empty, shortcutsEnabled, PARAM.FromLowHigh(1, 2), expectedResult, false };
-            yield return new object[] { Size.Empty, shortcutsEnabled, PARAM.FromLowHigh(p.X, p.Y), expectedResult, false };
-            yield return new object[] { Size.Empty, shortcutsEnabled, PARAM.FromLowHigh(-1, -2), expectedResult, false };
+            yield return new(Size.Empty, shortcutsEnabled, (IntPtr)(-1), expectedResult, false);
+            yield return new(Size.Empty, shortcutsEnabled, PARAM.FromLowHigh(0, 0), expectedResult, false);
+            yield return new(Size.Empty, shortcutsEnabled, PARAM.FromLowHigh(1, 2), expectedResult, false);
+            yield return new(Size.Empty, shortcutsEnabled, PARAM.FromLowHigh(p.X, p.Y), expectedResult, false);
+            yield return new(Size.Empty, shortcutsEnabled, PARAM.FromLowHigh(-1, -2), expectedResult, false);
         }
     }
 
@@ -7108,10 +7975,10 @@ public partial class TextBoxBaseTests
         Assert.Equal(0, createdCallCount);
     }
 
-    public static IEnumerable<object[]> WndProc_GetDlgCode_TestData()
+    public static IEnumerable<TheoryDataRow<bool, IntPtr>> WndProc_GetDlgCode_TestData()
     {
-        yield return new object[] { true, (IntPtr)2 };
-        yield return new object[] { false, IntPtr.Zero };
+        yield return new(true, (IntPtr)2);
+        yield return new(false, IntPtr.Zero);
     }
 
     [WinFormsTheory]
@@ -7164,91 +8031,91 @@ public partial class TextBoxBaseTests
         Assert.Equal(0, createdCallCount);
     }
 
-    public static IEnumerable<object[]> WndProc_MouseDown_TestData()
+    public static IEnumerable<TheoryDataRow<bool, int, IntPtr, IntPtr, IntPtr, MouseButtons, int, int, int>> WndProc_MouseDown_TestData()
     {
-        yield return new object[] { true, (int)PInvokeCore.WM_LBUTTONDOWN, IntPtr.Zero, IntPtr.Zero, (IntPtr)250, MouseButtons.Left, 1, 0, 0 };
-        yield return new object[] { true, (int)PInvokeCore.WM_LBUTTONDOWN, PARAM.FromLowHigh(1, 2), IntPtr.Zero, (IntPtr)250, MouseButtons.Left, 1, 1, 2 };
-        yield return new object[] { true, (int)PInvokeCore.WM_LBUTTONDOWN, PARAM.FromLowHigh(-1, -2), IntPtr.Zero, (IntPtr)250, MouseButtons.Left, 1, -1, -2 };
-        yield return new object[] { false, (int)PInvokeCore.WM_LBUTTONDOWN, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, MouseButtons.Left, 1, 0, 0 };
-        yield return new object[] { false, (int)PInvokeCore.WM_LBUTTONDOWN, PARAM.FromLowHigh(1, 2), IntPtr.Zero, IntPtr.Zero, MouseButtons.Left, 1, 1, 2 };
-        yield return new object[] { false, (int)PInvokeCore.WM_LBUTTONDOWN, PARAM.FromLowHigh(-1, -2), IntPtr.Zero, IntPtr.Zero, MouseButtons.Left, 1, -1, -2 };
+        yield return new(true, (int)PInvokeCore.WM_LBUTTONDOWN, IntPtr.Zero, IntPtr.Zero, (IntPtr)250, MouseButtons.Left, 1, 0, 0);
+        yield return new(true, (int)PInvokeCore.WM_LBUTTONDOWN, PARAM.FromLowHigh(1, 2), IntPtr.Zero, (IntPtr)250, MouseButtons.Left, 1, 1, 2);
+        yield return new(true, (int)PInvokeCore.WM_LBUTTONDOWN, PARAM.FromLowHigh(-1, -2), IntPtr.Zero, (IntPtr)250, MouseButtons.Left, 1, -1, -2);
+        yield return new(false, (int)PInvokeCore.WM_LBUTTONDOWN, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, MouseButtons.Left, 1, 0, 0);
+        yield return new(false, (int)PInvokeCore.WM_LBUTTONDOWN, PARAM.FromLowHigh(1, 2), IntPtr.Zero, IntPtr.Zero, MouseButtons.Left, 1, 1, 2);
+        yield return new(false, (int)PInvokeCore.WM_LBUTTONDOWN, PARAM.FromLowHigh(-1, -2), IntPtr.Zero, IntPtr.Zero, MouseButtons.Left, 1, -1, -2);
 
-        yield return new object[] { true, (int)PInvokeCore.WM_LBUTTONDBLCLK, IntPtr.Zero, IntPtr.Zero, (IntPtr)250, MouseButtons.Left, 2, 0, 0 };
-        yield return new object[] { true, (int)PInvokeCore.WM_LBUTTONDBLCLK, PARAM.FromLowHigh(1, 2), IntPtr.Zero, (IntPtr)250, MouseButtons.Left, 2, 1, 2 };
-        yield return new object[] { true, (int)PInvokeCore.WM_LBUTTONDBLCLK, PARAM.FromLowHigh(-1, -2), IntPtr.Zero, (IntPtr)250, MouseButtons.Left, 2, -1, -2 };
-        yield return new object[] { false, (int)PInvokeCore.WM_LBUTTONDBLCLK, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, MouseButtons.Left, 2, 0, 0 };
-        yield return new object[] { false, (int)PInvokeCore.WM_LBUTTONDBLCLK, PARAM.FromLowHigh(1, 2), IntPtr.Zero, IntPtr.Zero, MouseButtons.Left, 2, 1, 2 };
-        yield return new object[] { false, (int)PInvokeCore.WM_LBUTTONDBLCLK, PARAM.FromLowHigh(-1, -2), IntPtr.Zero, IntPtr.Zero, MouseButtons.Left, 2, -1, -2 };
+        yield return new(true, (int)PInvokeCore.WM_LBUTTONDBLCLK, IntPtr.Zero, IntPtr.Zero, (IntPtr)250, MouseButtons.Left, 2, 0, 0);
+        yield return new(true, (int)PInvokeCore.WM_LBUTTONDBLCLK, PARAM.FromLowHigh(1, 2), IntPtr.Zero, (IntPtr)250, MouseButtons.Left, 2, 1, 2);
+        yield return new(true, (int)PInvokeCore.WM_LBUTTONDBLCLK, PARAM.FromLowHigh(-1, -2), IntPtr.Zero, (IntPtr)250, MouseButtons.Left, 2, -1, -2);
+        yield return new(false, (int)PInvokeCore.WM_LBUTTONDBLCLK, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, MouseButtons.Left, 2, 0, 0);
+        yield return new(false, (int)PInvokeCore.WM_LBUTTONDBLCLK, PARAM.FromLowHigh(1, 2), IntPtr.Zero, IntPtr.Zero, MouseButtons.Left, 2, 1, 2);
+        yield return new(false, (int)PInvokeCore.WM_LBUTTONDBLCLK, PARAM.FromLowHigh(-1, -2), IntPtr.Zero, IntPtr.Zero, MouseButtons.Left, 2, -1, -2);
 
-        yield return new object[] { true, (int)PInvokeCore.WM_MBUTTONDOWN, IntPtr.Zero, IntPtr.Zero, (IntPtr)250, MouseButtons.Middle, 1, 0, 0 };
-        yield return new object[] { true, (int)PInvokeCore.WM_MBUTTONDOWN, PARAM.FromLowHigh(1, 2), IntPtr.Zero, (IntPtr)250, MouseButtons.Middle, 1, 1, 2 };
-        yield return new object[] { true, (int)PInvokeCore.WM_MBUTTONDOWN, PARAM.FromLowHigh(-1, -2), IntPtr.Zero, (IntPtr)250, MouseButtons.Middle, 1, -1, -2 };
-        yield return new object[] { false, (int)PInvokeCore.WM_MBUTTONDOWN, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, MouseButtons.Middle, 1, 0, 0 };
-        yield return new object[] { false, (int)PInvokeCore.WM_MBUTTONDOWN, PARAM.FromLowHigh(1, 2), IntPtr.Zero, IntPtr.Zero, MouseButtons.Middle, 1, 1, 2 };
-        yield return new object[] { false, (int)PInvokeCore.WM_MBUTTONDOWN, PARAM.FromLowHigh(-1, -2), IntPtr.Zero, IntPtr.Zero, MouseButtons.Middle, 1, -1, -2 };
+        yield return new(true, (int)PInvokeCore.WM_MBUTTONDOWN, IntPtr.Zero, IntPtr.Zero, (IntPtr)250, MouseButtons.Middle, 1, 0, 0);
+        yield return new(true, (int)PInvokeCore.WM_MBUTTONDOWN, PARAM.FromLowHigh(1, 2), IntPtr.Zero, (IntPtr)250, MouseButtons.Middle, 1, 1, 2);
+        yield return new(true, (int)PInvokeCore.WM_MBUTTONDOWN, PARAM.FromLowHigh(-1, -2), IntPtr.Zero, (IntPtr)250, MouseButtons.Middle, 1, -1, -2);
+        yield return new(false, (int)PInvokeCore.WM_MBUTTONDOWN, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, MouseButtons.Middle, 1, 0, 0);
+        yield return new(false, (int)PInvokeCore.WM_MBUTTONDOWN, PARAM.FromLowHigh(1, 2), IntPtr.Zero, IntPtr.Zero, MouseButtons.Middle, 1, 1, 2);
+        yield return new(false, (int)PInvokeCore.WM_MBUTTONDOWN, PARAM.FromLowHigh(-1, -2), IntPtr.Zero, IntPtr.Zero, MouseButtons.Middle, 1, -1, -2);
 
-        yield return new object[] { true, (int)PInvokeCore.WM_MBUTTONDBLCLK, IntPtr.Zero, IntPtr.Zero, (IntPtr)250, MouseButtons.Middle, 2, 0, 0 };
-        yield return new object[] { true, (int)PInvokeCore.WM_MBUTTONDBLCLK, PARAM.FromLowHigh(1, 2), IntPtr.Zero, (IntPtr)250, MouseButtons.Middle, 2, 1, 2 };
-        yield return new object[] { true, (int)PInvokeCore.WM_MBUTTONDBLCLK, PARAM.FromLowHigh(-1, -2), IntPtr.Zero, (IntPtr)250, MouseButtons.Middle, 2, -1, -2 };
-        yield return new object[] { false, (int)PInvokeCore.WM_MBUTTONDBLCLK, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, MouseButtons.Middle, 2, 0, 0 };
-        yield return new object[] { false, (int)PInvokeCore.WM_MBUTTONDBLCLK, PARAM.FromLowHigh(1, 2), IntPtr.Zero, IntPtr.Zero, MouseButtons.Middle, 2, 1, 2 };
-        yield return new object[] { false, (int)PInvokeCore.WM_MBUTTONDBLCLK, PARAM.FromLowHigh(-1, -2), IntPtr.Zero, IntPtr.Zero, MouseButtons.Middle, 2, -1, -2 };
+        yield return new(true, (int)PInvokeCore.WM_MBUTTONDBLCLK, IntPtr.Zero, IntPtr.Zero, (IntPtr)250, MouseButtons.Middle, 2, 0, 0);
+        yield return new(true, (int)PInvokeCore.WM_MBUTTONDBLCLK, PARAM.FromLowHigh(1, 2), IntPtr.Zero, (IntPtr)250, MouseButtons.Middle, 2, 1, 2);
+        yield return new(true, (int)PInvokeCore.WM_MBUTTONDBLCLK, PARAM.FromLowHigh(-1, -2), IntPtr.Zero, (IntPtr)250, MouseButtons.Middle, 2, -1, -2);
+        yield return new(false, (int)PInvokeCore.WM_MBUTTONDBLCLK, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, MouseButtons.Middle, 2, 0, 0);
+        yield return new(false, (int)PInvokeCore.WM_MBUTTONDBLCLK, PARAM.FromLowHigh(1, 2), IntPtr.Zero, IntPtr.Zero, MouseButtons.Middle, 2, 1, 2);
+        yield return new(false, (int)PInvokeCore.WM_MBUTTONDBLCLK, PARAM.FromLowHigh(-1, -2), IntPtr.Zero, IntPtr.Zero, MouseButtons.Middle, 2, -1, -2);
 
-        yield return new object[] { true, (int)PInvokeCore.WM_RBUTTONDOWN, IntPtr.Zero, IntPtr.Zero, (IntPtr)250, MouseButtons.Right, 1, 0, 0 };
-        yield return new object[] { true, (int)PInvokeCore.WM_RBUTTONDOWN, PARAM.FromLowHigh(1, 2), IntPtr.Zero, (IntPtr)250, MouseButtons.Right, 1, 1, 2 };
-        yield return new object[] { true, (int)PInvokeCore.WM_RBUTTONDOWN, PARAM.FromLowHigh(-1, -2), IntPtr.Zero, (IntPtr)250, MouseButtons.Right, 1, -1, -2 };
-        yield return new object[] { false, (int)PInvokeCore.WM_RBUTTONDOWN, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, MouseButtons.Right, 1, 0, 0 };
-        yield return new object[] { false, (int)PInvokeCore.WM_RBUTTONDOWN, PARAM.FromLowHigh(1, 2), IntPtr.Zero, IntPtr.Zero, MouseButtons.Right, 1, 1, 2 };
-        yield return new object[] { false, (int)PInvokeCore.WM_RBUTTONDOWN, PARAM.FromLowHigh(-1, -2), IntPtr.Zero, IntPtr.Zero, MouseButtons.Right, 1, -1, -2 };
+        yield return new(true, (int)PInvokeCore.WM_RBUTTONDOWN, IntPtr.Zero, IntPtr.Zero, (IntPtr)250, MouseButtons.Right, 1, 0, 0);
+        yield return new(true, (int)PInvokeCore.WM_RBUTTONDOWN, PARAM.FromLowHigh(1, 2), IntPtr.Zero, (IntPtr)250, MouseButtons.Right, 1, 1, 2);
+        yield return new(true, (int)PInvokeCore.WM_RBUTTONDOWN, PARAM.FromLowHigh(-1, -2), IntPtr.Zero, (IntPtr)250, MouseButtons.Right, 1, -1, -2);
+        yield return new(false, (int)PInvokeCore.WM_RBUTTONDOWN, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, MouseButtons.Right, 1, 0, 0);
+        yield return new(false, (int)PInvokeCore.WM_RBUTTONDOWN, PARAM.FromLowHigh(1, 2), IntPtr.Zero, IntPtr.Zero, MouseButtons.Right, 1, 1, 2);
+        yield return new(false, (int)PInvokeCore.WM_RBUTTONDOWN, PARAM.FromLowHigh(-1, -2), IntPtr.Zero, IntPtr.Zero, MouseButtons.Right, 1, -1, -2);
 
-        yield return new object[] { true, (int)PInvokeCore.WM_RBUTTONDBLCLK, IntPtr.Zero, IntPtr.Zero, (IntPtr)250, MouseButtons.Right, 2, 0, 0 };
-        yield return new object[] { true, (int)PInvokeCore.WM_RBUTTONDBLCLK, PARAM.FromLowHigh(1, 2), IntPtr.Zero, (IntPtr)250, MouseButtons.Right, 2, 1, 2 };
-        yield return new object[] { true, (int)PInvokeCore.WM_RBUTTONDBLCLK, PARAM.FromLowHigh(-1, -2), IntPtr.Zero, (IntPtr)250, MouseButtons.Right, 2, -1, -2 };
-        yield return new object[] { false, (int)PInvokeCore.WM_RBUTTONDBLCLK, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, MouseButtons.Right, 2, 0, 0 };
-        yield return new object[] { false, (int)PInvokeCore.WM_RBUTTONDBLCLK, PARAM.FromLowHigh(1, 2), IntPtr.Zero, IntPtr.Zero, MouseButtons.Right, 2, 1, 2 };
-        yield return new object[] { false, (int)PInvokeCore.WM_RBUTTONDBLCLK, PARAM.FromLowHigh(-1, -2), IntPtr.Zero, IntPtr.Zero, MouseButtons.Right, 2, -1, -2 };
+        yield return new(true, (int)PInvokeCore.WM_RBUTTONDBLCLK, IntPtr.Zero, IntPtr.Zero, (IntPtr)250, MouseButtons.Right, 2, 0, 0);
+        yield return new(true, (int)PInvokeCore.WM_RBUTTONDBLCLK, PARAM.FromLowHigh(1, 2), IntPtr.Zero, (IntPtr)250, MouseButtons.Right, 2, 1, 2);
+        yield return new(true, (int)PInvokeCore.WM_RBUTTONDBLCLK, PARAM.FromLowHigh(-1, -2), IntPtr.Zero, (IntPtr)250, MouseButtons.Right, 2, -1, -2);
+        yield return new(false, (int)PInvokeCore.WM_RBUTTONDBLCLK, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, MouseButtons.Right, 2, 0, 0);
+        yield return new(false, (int)PInvokeCore.WM_RBUTTONDBLCLK, PARAM.FromLowHigh(1, 2), IntPtr.Zero, IntPtr.Zero, MouseButtons.Right, 2, 1, 2);
+        yield return new(false, (int)PInvokeCore.WM_RBUTTONDBLCLK, PARAM.FromLowHigh(-1, -2), IntPtr.Zero, IntPtr.Zero, MouseButtons.Right, 2, -1, -2);
 
-        yield return new object[] { true, (int)PInvokeCore.WM_XBUTTONDOWN, IntPtr.Zero, IntPtr.Zero, (IntPtr)250, MouseButtons.None, 1, 0, 0 };
-        yield return new object[] { true, (int)PInvokeCore.WM_XBUTTONDOWN, PARAM.FromLowHigh(1, 2), IntPtr.Zero, (IntPtr)250, MouseButtons.None, 1, 1, 2 };
-        yield return new object[] { true, (int)PInvokeCore.WM_XBUTTONDOWN, PARAM.FromLowHigh(-1, -2), IntPtr.Zero, (IntPtr)250, MouseButtons.None, 1, -1, -2 };
-        yield return new object[] { false, (int)PInvokeCore.WM_XBUTTONDOWN, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, MouseButtons.None, 1, 0, 0 };
-        yield return new object[] { false, (int)PInvokeCore.WM_XBUTTONDOWN, PARAM.FromLowHigh(1, 2), IntPtr.Zero, IntPtr.Zero, MouseButtons.None, 1, 1, 2 };
-        yield return new object[] { false, (int)PInvokeCore.WM_XBUTTONDOWN, PARAM.FromLowHigh(-1, -2), IntPtr.Zero, IntPtr.Zero, MouseButtons.None, 1, -1, -2 };
+        yield return new(true, (int)PInvokeCore.WM_XBUTTONDOWN, IntPtr.Zero, IntPtr.Zero, (IntPtr)250, MouseButtons.None, 1, 0, 0);
+        yield return new(true, (int)PInvokeCore.WM_XBUTTONDOWN, PARAM.FromLowHigh(1, 2), IntPtr.Zero, (IntPtr)250, MouseButtons.None, 1, 1, 2);
+        yield return new(true, (int)PInvokeCore.WM_XBUTTONDOWN, PARAM.FromLowHigh(-1, -2), IntPtr.Zero, (IntPtr)250, MouseButtons.None, 1, -1, -2);
+        yield return new(false, (int)PInvokeCore.WM_XBUTTONDOWN, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, MouseButtons.None, 1, 0, 0);
+        yield return new(false, (int)PInvokeCore.WM_XBUTTONDOWN, PARAM.FromLowHigh(1, 2), IntPtr.Zero, IntPtr.Zero, MouseButtons.None, 1, 1, 2);
+        yield return new(false, (int)PInvokeCore.WM_XBUTTONDOWN, PARAM.FromLowHigh(-1, -2), IntPtr.Zero, IntPtr.Zero, MouseButtons.None, 1, -1, -2);
 
-        yield return new object[] { true, (int)PInvokeCore.WM_XBUTTONDOWN, IntPtr.Zero, PARAM.FromLowHigh(2, 1), (IntPtr)250, MouseButtons.XButton1, 1, 0, 0 };
-        yield return new object[] { true, (int)PInvokeCore.WM_XBUTTONDOWN, PARAM.FromLowHigh(1, 2), PARAM.FromLowHigh(2, 1), (IntPtr)250, MouseButtons.XButton1, 1, 1, 2 };
-        yield return new object[] { true, (int)PInvokeCore.WM_XBUTTONDOWN, PARAM.FromLowHigh(-1, -2), PARAM.FromLowHigh(2, 1), (IntPtr)250, MouseButtons.XButton1, 1, -1, -2 };
-        yield return new object[] { false, (int)PInvokeCore.WM_XBUTTONDOWN, IntPtr.Zero, PARAM.FromLowHigh(2, 1), IntPtr.Zero, MouseButtons.XButton1, 1, 0, 0 };
-        yield return new object[] { false, (int)PInvokeCore.WM_XBUTTONDOWN, PARAM.FromLowHigh(1, 2), PARAM.FromLowHigh(2, 1), IntPtr.Zero, MouseButtons.XButton1, 1, 1, 2 };
-        yield return new object[] { false, (int)PInvokeCore.WM_XBUTTONDOWN, PARAM.FromLowHigh(-1, -2), PARAM.FromLowHigh(2, 1), IntPtr.Zero, MouseButtons.XButton1, 1, -1, -2 };
+        yield return new(true, (int)PInvokeCore.WM_XBUTTONDOWN, IntPtr.Zero, PARAM.FromLowHigh(2, 1), (IntPtr)250, MouseButtons.XButton1, 1, 0, 0);
+        yield return new(true, (int)PInvokeCore.WM_XBUTTONDOWN, PARAM.FromLowHigh(1, 2), PARAM.FromLowHigh(2, 1), (IntPtr)250, MouseButtons.XButton1, 1, 1, 2);
+        yield return new(true, (int)PInvokeCore.WM_XBUTTONDOWN, PARAM.FromLowHigh(-1, -2), PARAM.FromLowHigh(2, 1), (IntPtr)250, MouseButtons.XButton1, 1, -1, -2);
+        yield return new(false, (int)PInvokeCore.WM_XBUTTONDOWN, IntPtr.Zero, PARAM.FromLowHigh(2, 1), IntPtr.Zero, MouseButtons.XButton1, 1, 0, 0);
+        yield return new(false, (int)PInvokeCore.WM_XBUTTONDOWN, PARAM.FromLowHigh(1, 2), PARAM.FromLowHigh(2, 1), IntPtr.Zero, MouseButtons.XButton1, 1, 1, 2);
+        yield return new(false, (int)PInvokeCore.WM_XBUTTONDOWN, PARAM.FromLowHigh(-1, -2), PARAM.FromLowHigh(2, 1), IntPtr.Zero, MouseButtons.XButton1, 1, -1, -2);
 
-        yield return new object[] { true, (int)PInvokeCore.WM_XBUTTONDOWN, IntPtr.Zero, PARAM.FromLowHigh(1, 2), (IntPtr)250, MouseButtons.XButton2, 1, 0, 0 };
-        yield return new object[] { true, (int)PInvokeCore.WM_XBUTTONDOWN, PARAM.FromLowHigh(1, 2), PARAM.FromLowHigh(1, 2), (IntPtr)250, MouseButtons.XButton2, 1, 1, 2 };
-        yield return new object[] { true, (int)PInvokeCore.WM_XBUTTONDOWN, PARAM.FromLowHigh(-1, -2), PARAM.FromLowHigh(1, 2), (IntPtr)250, MouseButtons.XButton2, 1, -1, -2 };
-        yield return new object[] { false, (int)PInvokeCore.WM_XBUTTONDOWN, IntPtr.Zero, PARAM.FromLowHigh(1, 2), IntPtr.Zero, MouseButtons.XButton2, 1, 0, 0 };
-        yield return new object[] { false, (int)PInvokeCore.WM_XBUTTONDOWN, PARAM.FromLowHigh(1, 2), PARAM.FromLowHigh(1, 2), IntPtr.Zero, MouseButtons.XButton2, 1, 1, 2 };
-        yield return new object[] { false, (int)PInvokeCore.WM_XBUTTONDOWN, PARAM.FromLowHigh(-1, -2), PARAM.FromLowHigh(1, 2), IntPtr.Zero, MouseButtons.XButton2, 1, -1, -2 };
+        yield return new(true, (int)PInvokeCore.WM_XBUTTONDOWN, IntPtr.Zero, PARAM.FromLowHigh(1, 2), (IntPtr)250, MouseButtons.XButton2, 1, 0, 0);
+        yield return new(true, (int)PInvokeCore.WM_XBUTTONDOWN, PARAM.FromLowHigh(1, 2), PARAM.FromLowHigh(1, 2), (IntPtr)250, MouseButtons.XButton2, 1, 1, 2);
+        yield return new(true, (int)PInvokeCore.WM_XBUTTONDOWN, PARAM.FromLowHigh(-1, -2), PARAM.FromLowHigh(1, 2), (IntPtr)250, MouseButtons.XButton2, 1, -1, -2);
+        yield return new(false, (int)PInvokeCore.WM_XBUTTONDOWN, IntPtr.Zero, PARAM.FromLowHigh(1, 2), IntPtr.Zero, MouseButtons.XButton2, 1, 0, 0);
+        yield return new(false, (int)PInvokeCore.WM_XBUTTONDOWN, PARAM.FromLowHigh(1, 2), PARAM.FromLowHigh(1, 2), IntPtr.Zero, MouseButtons.XButton2, 1, 1, 2);
+        yield return new(false, (int)PInvokeCore.WM_XBUTTONDOWN, PARAM.FromLowHigh(-1, -2), PARAM.FromLowHigh(1, 2), IntPtr.Zero, MouseButtons.XButton2, 1, -1, -2);
 
-        yield return new object[] { true, (int)PInvokeCore.WM_XBUTTONDBLCLK, IntPtr.Zero, IntPtr.Zero, (IntPtr)250, MouseButtons.None, 2, 0, 0 };
-        yield return new object[] { true, (int)PInvokeCore.WM_XBUTTONDBLCLK, PARAM.FromLowHigh(1, 2), IntPtr.Zero, (IntPtr)250, MouseButtons.None, 2, 1, 2 };
-        yield return new object[] { true, (int)PInvokeCore.WM_XBUTTONDBLCLK, PARAM.FromLowHigh(-1, -2), IntPtr.Zero, (IntPtr)250, MouseButtons.None, 2, -1, -2 };
-        yield return new object[] { false, (int)PInvokeCore.WM_XBUTTONDBLCLK, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, MouseButtons.None, 2, 0, 0 };
-        yield return new object[] { false, (int)PInvokeCore.WM_XBUTTONDBLCLK, PARAM.FromLowHigh(1, 2), IntPtr.Zero, IntPtr.Zero, MouseButtons.None, 2, 1, 2 };
-        yield return new object[] { false, (int)PInvokeCore.WM_XBUTTONDBLCLK, PARAM.FromLowHigh(-1, -2), IntPtr.Zero, IntPtr.Zero, MouseButtons.None, 2, -1, -2 };
+        yield return new(true, (int)PInvokeCore.WM_XBUTTONDBLCLK, IntPtr.Zero, IntPtr.Zero, (IntPtr)250, MouseButtons.None, 2, 0, 0);
+        yield return new(true, (int)PInvokeCore.WM_XBUTTONDBLCLK, PARAM.FromLowHigh(1, 2), IntPtr.Zero, (IntPtr)250, MouseButtons.None, 2, 1, 2);
+        yield return new(true, (int)PInvokeCore.WM_XBUTTONDBLCLK, PARAM.FromLowHigh(-1, -2), IntPtr.Zero, (IntPtr)250, MouseButtons.None, 2, -1, -2);
+        yield return new(false, (int)PInvokeCore.WM_XBUTTONDBLCLK, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, MouseButtons.None, 2, 0, 0);
+        yield return new(false, (int)PInvokeCore.WM_XBUTTONDBLCLK, PARAM.FromLowHigh(1, 2), IntPtr.Zero, IntPtr.Zero, MouseButtons.None, 2, 1, 2);
+        yield return new(false, (int)PInvokeCore.WM_XBUTTONDBLCLK, PARAM.FromLowHigh(-1, -2), IntPtr.Zero, IntPtr.Zero, MouseButtons.None, 2, -1, -2);
 
-        yield return new object[] { true, (int)PInvokeCore.WM_XBUTTONDBLCLK, IntPtr.Zero, PARAM.FromLowHigh(2, 1), (IntPtr)250, MouseButtons.XButton1, 2, 0, 0 };
-        yield return new object[] { true, (int)PInvokeCore.WM_XBUTTONDBLCLK, PARAM.FromLowHigh(1, 2), PARAM.FromLowHigh(2, 1), (IntPtr)250, MouseButtons.XButton1, 2, 1, 2 };
-        yield return new object[] { true, (int)PInvokeCore.WM_XBUTTONDBLCLK, PARAM.FromLowHigh(-1, -2), PARAM.FromLowHigh(2, 1), (IntPtr)250, MouseButtons.XButton1, 2, -1, -2 };
-        yield return new object[] { false, (int)PInvokeCore.WM_XBUTTONDBLCLK, IntPtr.Zero, PARAM.FromLowHigh(2, 1), IntPtr.Zero, MouseButtons.XButton1, 2, 0, 0 };
-        yield return new object[] { false, (int)PInvokeCore.WM_XBUTTONDBLCLK, PARAM.FromLowHigh(1, 2), PARAM.FromLowHigh(2, 1), IntPtr.Zero, MouseButtons.XButton1, 2, 1, 2 };
-        yield return new object[] { false, (int)PInvokeCore.WM_XBUTTONDBLCLK, PARAM.FromLowHigh(-1, -2), PARAM.FromLowHigh(2, 1), IntPtr.Zero, MouseButtons.XButton1, 2, -1, -2 };
+        yield return new(true, (int)PInvokeCore.WM_XBUTTONDBLCLK, IntPtr.Zero, PARAM.FromLowHigh(2, 1), (IntPtr)250, MouseButtons.XButton1, 2, 0, 0);
+        yield return new(true, (int)PInvokeCore.WM_XBUTTONDBLCLK, PARAM.FromLowHigh(1, 2), PARAM.FromLowHigh(2, 1), (IntPtr)250, MouseButtons.XButton1, 2, 1, 2);
+        yield return new(true, (int)PInvokeCore.WM_XBUTTONDBLCLK, PARAM.FromLowHigh(-1, -2), PARAM.FromLowHigh(2, 1), (IntPtr)250, MouseButtons.XButton1, 2, -1, -2);
+        yield return new(false, (int)PInvokeCore.WM_XBUTTONDBLCLK, IntPtr.Zero, PARAM.FromLowHigh(2, 1), IntPtr.Zero, MouseButtons.XButton1, 2, 0, 0);
+        yield return new(false, (int)PInvokeCore.WM_XBUTTONDBLCLK, PARAM.FromLowHigh(1, 2), PARAM.FromLowHigh(2, 1), IntPtr.Zero, MouseButtons.XButton1, 2, 1, 2);
+        yield return new(false, (int)PInvokeCore.WM_XBUTTONDBLCLK, PARAM.FromLowHigh(-1, -2), PARAM.FromLowHigh(2, 1), IntPtr.Zero, MouseButtons.XButton1, 2, -1, -2);
 
-        yield return new object[] { true, (int)PInvokeCore.WM_XBUTTONDBLCLK, IntPtr.Zero, PARAM.FromLowHigh(1, 2), (IntPtr)250, MouseButtons.XButton2, 2, 0, 0 };
-        yield return new object[] { true, (int)PInvokeCore.WM_XBUTTONDBLCLK, PARAM.FromLowHigh(1, 2), PARAM.FromLowHigh(1, 2), (IntPtr)250, MouseButtons.XButton2, 2, 1, 2 };
-        yield return new object[] { true, (int)PInvokeCore.WM_XBUTTONDBLCLK, PARAM.FromLowHigh(-1, -2), PARAM.FromLowHigh(1, 2), (IntPtr)250, MouseButtons.XButton2, 2, -1, -2 };
-        yield return new object[] { false, (int)PInvokeCore.WM_XBUTTONDBLCLK, IntPtr.Zero, PARAM.FromLowHigh(1, 2), IntPtr.Zero, MouseButtons.XButton2, 2, 0, 0 };
-        yield return new object[] { false, (int)PInvokeCore.WM_XBUTTONDBLCLK, PARAM.FromLowHigh(1, 2), PARAM.FromLowHigh(1, 2), IntPtr.Zero, MouseButtons.XButton2, 2, 1, 2 };
-        yield return new object[] { false, (int)PInvokeCore.WM_XBUTTONDBLCLK, PARAM.FromLowHigh(-1, -2), PARAM.FromLowHigh(1, 2), IntPtr.Zero, MouseButtons.XButton2, 2, -1, -2 };
+        yield return new(true, (int)PInvokeCore.WM_XBUTTONDBLCLK, IntPtr.Zero, PARAM.FromLowHigh(1, 2), (IntPtr)250, MouseButtons.XButton2, 2, 0, 0);
+        yield return new(true, (int)PInvokeCore.WM_XBUTTONDBLCLK, PARAM.FromLowHigh(1, 2), PARAM.FromLowHigh(1, 2), (IntPtr)250, MouseButtons.XButton2, 2, 1, 2);
+        yield return new(true, (int)PInvokeCore.WM_XBUTTONDBLCLK, PARAM.FromLowHigh(-1, -2), PARAM.FromLowHigh(1, 2), (IntPtr)250, MouseButtons.XButton2, 2, -1, -2);
+        yield return new(false, (int)PInvokeCore.WM_XBUTTONDBLCLK, IntPtr.Zero, PARAM.FromLowHigh(1, 2), IntPtr.Zero, MouseButtons.XButton2, 2, 0, 0);
+        yield return new(false, (int)PInvokeCore.WM_XBUTTONDBLCLK, PARAM.FromLowHigh(1, 2), PARAM.FromLowHigh(1, 2), IntPtr.Zero, MouseButtons.XButton2, 2, 1, 2);
+        yield return new(false, (int)PInvokeCore.WM_XBUTTONDBLCLK, PARAM.FromLowHigh(-1, -2), PARAM.FromLowHigh(1, 2), IntPtr.Zero, MouseButtons.XButton2, 2, -1, -2);
     }
 
     [WinFormsTheory]
@@ -7516,17 +8383,17 @@ public partial class TextBoxBaseTests
         Assert.Equal(0, createdCallCount);
     }
 
-    public static IEnumerable<object[]> WndProc_ReflectCommand_TestData()
+    public static IEnumerable<TheoryDataRow<IntPtr, IntPtr, int>> WndProc_ReflectCommand_TestData()
     {
         foreach (IntPtr lParam in new IntPtr[] { IntPtr.Zero, 1 })
         {
-            yield return new object[] { IntPtr.Zero, lParam, 0 };
-            yield return new object[] { PARAM.FromLowHigh(0, (int)PInvoke.EN_CHANGE), lParam, 1 };
-            yield return new object[] { PARAM.FromLowHigh(0, (int)PInvoke.EN_UPDATE), lParam, 0 };
-            yield return new object[] { PARAM.FromLowHigh(123, (int)PInvoke.EN_CHANGE), lParam, 1 };
-            yield return new object[] { PARAM.FromLowHigh(123, (int)PInvoke.EN_HSCROLL), lParam, 0 };
-            yield return new object[] { PARAM.FromLowHigh(123, (int)PInvoke.EN_VSCROLL), lParam, 0 };
-            yield return new object[] { PARAM.FromLowHigh(123, 456), lParam, 0 };
+            yield return new(IntPtr.Zero, lParam, 0);
+            yield return new(PARAM.FromLowHigh(0, (int)PInvoke.EN_CHANGE), lParam, 1);
+            yield return new(PARAM.FromLowHigh(0, (int)PInvoke.EN_UPDATE), lParam, 0);
+            yield return new(PARAM.FromLowHigh(123, (int)PInvoke.EN_CHANGE), lParam, 1);
+            yield return new(PARAM.FromLowHigh(123, (int)PInvoke.EN_HSCROLL), lParam, 0);
+            yield return new(PARAM.FromLowHigh(123, (int)PInvoke.EN_VSCROLL), lParam, 0);
+            yield return new(PARAM.FromLowHigh(123, 456), lParam, 0);
         }
     }
 
@@ -7718,6 +8585,10 @@ public partial class TextBoxBaseTests
             set => base.FontHeight = value;
         }
 
+        public Padding GetVisualStylesPaddingCore(bool includeScrollbars) => base.GetVisualStylesPadding(includeScrollbars);
+
+        public Padding GetScrollBarPaddingCore() => base.GetScrollBarPadding();
+
         public new ImeMode ImeModeBase
         {
             get => base.ImeModeBase;
@@ -7752,11 +8623,15 @@ public partial class TextBoxBaseTests
 
         public new void OnFontChanged(EventArgs e) => base.OnFontChanged(e);
 
+        public new void OnGotFocus(EventArgs e) => base.OnGotFocus(e);
+
         public new void OnHandleCreated(EventArgs e) => base.OnHandleCreated(e);
 
         public new void OnHandleDestroyed(EventArgs e) => base.OnHandleDestroyed(e);
 
         public new void OnHideSelectionChanged(EventArgs e) => base.OnHideSelectionChanged(e);
+
+        public new void OnLostFocus(EventArgs e) => base.OnLostFocus(e);
 
         public new void OnModifiedChanged(EventArgs e) => base.OnModifiedChanged(e);
 
@@ -7784,19 +8659,67 @@ public partial class TextBoxBaseTests
 
         public new void SetStyle(ControlStyles flag, bool value) => base.SetStyle(flag, value);
 
+        public void RaiseSystemVisualSettingsChanged(
+            SystemVisualSettingsChangedEventArgs e)
+            => base.OnSystemVisualSettingsChanged(e);
+
         public new void WndProc(ref Message m) => base.WndProc(ref m);
+    }
+
+    private class VisualStylesModeTextBox : TextBox
+    {
+        public bool HighContrast { get; set; }
+
+        public int PreferredSizeCoreCallCount { get; private set; }
+
+        internal override bool IsHighContrast => HighContrast;
+
+        internal override Size GetPreferredSizeCore(Size proposedConstraints)
+        {
+            PreferredSizeCoreCallCount++;
+
+            return EffectiveVisualStylesMode >= VisualStylesMode.Net11
+                ? new Size(100, 30)
+                : new Size(100, 20);
+        }
+    }
+
+    private class VisualStylesModePanel : Panel
+    {
+        public bool HighContrast { get; set; }
+
+        internal override bool IsHighContrast => HighContrast;
+
+        public void RaiseSystemVisualSettingsChanged(SystemVisualSettingsChangedEventArgs e)
+            => base.OnSystemVisualSettingsChanged(e);
+    }
+
+    private class SubRichTextBox : RichTextBox
+    {
+        public new CreateParams CreateParams => base.CreateParams;
+
+        public Padding GetVisualStylesPaddingCore(bool includeScrollbars)
+            => base.GetVisualStylesPadding(includeScrollbars);
+
+        public Padding GetScrollBarPaddingCore()
+            => base.GetScrollBarPadding();
+    }
+
+    private class SubMaskedTextBox : MaskedTextBox
+    {
+        public new CreateParams CreateParams => base.CreateParams;
     }
 
     private class SubTextBoxBase : TextBoxBase
     {
     }
 
-    public static IEnumerable<object[]> TextBoxBase_GetLineFromCharIndex_TestData()
+    public static IEnumerable<TheoryDataRow<Size, bool, int, int>> TextBoxBase_GetLineFromCharIndex_TestData()
     {
-        yield return new object[] { new Size(50, 20), false, 0, 0 };
-        yield return new object[] { new Size(50, 20), false, 50, 0 };
-        yield return new object[] { new Size(100, 50), true, 50, 3 };
-        yield return new object[] { new Size(50, 50), true, 50, 8 };
+        yield return new(new Size(50, 20), false, 0, 0);
+        yield return new(new Size(50, 20), false, 50, 0);
+        yield return new(new Size(100, 50), true, 50, 3);
+        yield return new(new Size(50, 50), true, 50, 8);
     }
 
     [WinFormsTheory]
@@ -7809,14 +8732,14 @@ public partial class TextBoxBaseTests
         Assert.Equal(expectedLine, actualLine);
     }
 
-    public static IEnumerable<object[]> TextBoxBase_GetPositionFromCharIndex_TestData()
+    public static IEnumerable<TheoryDataRow<Size, bool, int, Point>> TextBoxBase_GetPositionFromCharIndex_TestData()
     {
-        yield return new object[] { new Size(50, 20), false, 0, new Point(1, 0) };
-        yield return new object[] { new Size(50, 20), false, 15, new Point(79, 0) };
-        yield return new object[] { new Size(50, 50), true, 12, new Point(14, 31) };
-        yield return new object[] { new Size(100, 50), true, 22, new Point(37, 16) };
-        yield return new object[] { new Size(50, 50), true, 100, Point.Empty };
-        yield return new object[] { new Size(50, 50), true, -1, Point.Empty };
+        yield return new(new Size(50, 20), false, 0, new Point(1, 0));
+        yield return new(new Size(50, 20), false, 15, new Point(79, 0));
+        yield return new(new Size(50, 50), true, 12, new Point(14, 31));
+        yield return new(new Size(100, 50), true, 22, new Point(37, 16));
+        yield return new(new Size(50, 50), true, 100, Point.Empty);
+        yield return new(new Size(50, 50), true, -1, Point.Empty);
     }
 
     [WinFormsTheory]

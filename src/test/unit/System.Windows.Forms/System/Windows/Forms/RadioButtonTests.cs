@@ -5,6 +5,7 @@
 
 using System.ComponentModel;
 using System.Drawing;
+using System.Runtime.CompilerServices;
 using System.Windows.Forms.TestUtilities;
 using Windows.Win32.System.Variant;
 using Windows.Win32.UI.Accessibility;
@@ -15,6 +16,949 @@ namespace System.Windows.Forms.Tests;
 
 public class RadioButtonTests : AbstractButtonBaseTests
 {
+    [WinFormsTheory]
+    [InlineData(false, false, false, nameof(RadioButton.Checked))]
+    [InlineData(false, false, true, nameof(RadioButton.Checked))]
+    [InlineData(false, true, false, nameof(RadioButton.Checked))]
+    [InlineData(false, true, true, nameof(RadioButton.Checked))]
+    [InlineData(true, false, false, nameof(RadioButton.Checked))]
+    [InlineData(true, false, true, nameof(RadioButton.Checked))]
+    [InlineData(true, true, false, nameof(RadioButton.Checked))]
+    [InlineData(true, true, true, nameof(RadioButton.Checked))]
+    [InlineData(false, true, true, "checked")]
+    public void RadioButton_Checked_DataBindingOnPropertyChanged_UpdatesGroup(
+        bool useBindingSource,
+        bool notifyPropertyChanged,
+        bool formattingEnabled,
+        string propertyName)
+    {
+        RadioButtonBindingData data = notifyPropertyChanged
+            ? new NotifyingRadioButtonBindingData()
+            : new RadioButtonBindingData();
+        data.Third = true;
+        using BindingSource bindingSource = new() { DataSource = data };
+        object source = useBindingSource ? bindingSource : data;
+        using GroupBox group = new() { BindingContext = new BindingContext() };
+        using RadioButton first = new();
+        using RadioButton second = new();
+        using RadioButton third = new();
+        group.Controls.AddRange([first, second, third]);
+        Binding firstBinding = first.DataBindings.Add(
+            propertyName, source, nameof(data.First), formattingEnabled, DataSourceUpdateMode.OnPropertyChanged);
+        Binding secondBinding = second.DataBindings.Add(
+            propertyName, source, nameof(data.Second), formattingEnabled, DataSourceUpdateMode.OnPropertyChanged);
+        Binding thirdBinding = third.DataBindings.Add(
+            propertyName, source, nameof(data.Third), formattingEnabled, DataSourceUpdateMode.OnPropertyChanged);
+        first.CreateControl();
+        second.CreateControl();
+        third.CreateControl();
+
+        Assert.True(firstBinding.IsBinding);
+        Assert.True(secondBinding.IsBinding);
+        Assert.True(thirdBinding.IsBinding);
+        AssertSelection(firstChecked: false, secondChecked: false, thirdChecked: true);
+
+        List<(string Button, bool Checked)> changes = [];
+        first.CheckedChanged += (_, _) => changes.Add(("First", first.Checked));
+        second.CheckedChanged += (_, _) => changes.Add(("Second", second.Checked));
+        third.CheckedChanged += (_, _) => changes.Add(("Third", third.Checked));
+        bool secondCheckedWhenThirdUnchecked = false;
+        EventHandler handler = (_, _) => secondCheckedWhenThirdUnchecked = second.Checked;
+        third.CheckedChanged += handler;
+
+        second.Checked = true;
+
+        third.CheckedChanged -= handler;
+        AssertSelection(firstChecked: false, secondChecked: true, thirdChecked: false);
+        Assert.True(secondCheckedWhenThirdUnchecked);
+        Assert.Equal([("Third", false), ("Second", true)], changes);
+        changes.Clear();
+
+        first.Checked = true;
+
+        AssertSelection(firstChecked: true, secondChecked: false, thirdChecked: false);
+        Assert.Equal([("Second", false), ("First", true)], changes);
+        changes.Clear();
+
+        third.Checked = true;
+        third.Checked = true;
+
+        AssertSelection(firstChecked: false, secondChecked: false, thirdChecked: true);
+        Assert.Equal([("First", false), ("Third", true)], changes);
+
+        if (notifyPropertyChanged)
+        {
+            data.Second = true;
+
+            AssertSelection(firstChecked: false, secondChecked: true, thirdChecked: false);
+        }
+
+        void AssertSelection(bool firstChecked, bool secondChecked, bool thirdChecked)
+        {
+            Assert.Equal(firstChecked, first.Checked);
+            Assert.Equal(secondChecked, second.Checked);
+            Assert.Equal(thirdChecked, third.Checked);
+            Assert.Equal(firstChecked, data.First);
+            Assert.Equal(secondChecked, data.Second);
+            Assert.Equal(thirdChecked, data.Third);
+        }
+    }
+
+    [WinFormsTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RadioButton_Checked_ReentrantSelection_PreservesMutualExclusion(bool selectThird)
+    {
+        using GroupBox group = new();
+        using RadioButton first = new() { Checked = true };
+        using RadioButton second = new();
+        using RadioButton third = new();
+        group.Controls.AddRange([third, first, second]);
+        int secondCheckedChangedCount = 0;
+        second.CheckedChanged += (_, _) => secondCheckedChangedCount++;
+        first.CheckedChanged += (_, _) =>
+        {
+            Assert.True(second.Checked);
+            (selectThird ? third : second).Checked = true;
+        };
+
+        second.Checked = true;
+
+        Assert.False(first.Checked);
+        Assert.Equal(!selectThird, second.Checked);
+        Assert.Equal(selectThird, third.Checked);
+        Assert.Equal(selectThird ? 2 : 1, secondCheckedChangedCount);
+    }
+
+    [WinFormsTheory]
+    [InlineData("Position")]
+    [InlineData("ReplaceItem")]
+    [InlineData("DataSource")]
+    [InlineData("RepeatedItem")]
+    public void RadioButton_Checked_DataBindingCurrencyChanges_PreservesNewRecord(string change)
+    {
+        EqualRadioButtonBindingData original = new() { First = true };
+        EqualRadioButtonBindingData next = change == "RepeatedItem" ? original : new();
+        BindingList<RadioButtonBindingData> records = [original, next];
+        using BindingSource source = new() { DataSource = records };
+        using GroupBox group = new() { BindingContext = new BindingContext() };
+        using RadioButton first = new();
+        using RadioButton second = new();
+        using RadioButton third = new();
+        group.Controls.AddRange([first, second, third]);
+        first.DataBindings.Add(
+            nameof(RadioButton.Checked), source, nameof(original.First), true, DataSourceUpdateMode.OnPropertyChanged);
+        second.DataBindings.Add(
+            nameof(RadioButton.Checked), source, nameof(original.Second), true, DataSourceUpdateMode.OnPropertyChanged);
+        third.DataBindings.Add(
+            nameof(RadioButton.Checked), source, nameof(original.Third), true, DataSourceUpdateMode.OnPropertyChanged);
+        first.CreateControl();
+        second.CreateControl();
+        third.CreateControl();
+        Assert.True(first.Checked);
+        first.CheckedChanged += (_, _) =>
+        {
+            switch (change)
+            {
+                case "Position":
+                case "RepeatedItem":
+                    source.Position = 1;
+                    break;
+                case "ReplaceItem":
+                    records[0] = next;
+                    break;
+                case "DataSource":
+                    source.DataSource = new BindingList<RadioButtonBindingData> { next };
+                    break;
+            }
+        };
+
+        second.Checked = true;
+
+        Assert.Same(next, source.Current);
+        Assert.False(next.Second);
+        Assert.False(first.Checked);
+        Assert.False(second.Checked);
+        Assert.False(third.Checked);
+        Assert.False(original.First);
+        Assert.False(original.Second);
+        Assert.False(next.First);
+        Assert.False(next.Third);
+    }
+
+    [WinFormsTheory]
+    [InlineData(false, DataSourceUpdateMode.Never)]
+    [InlineData(true, DataSourceUpdateMode.Never)]
+    [InlineData(false, DataSourceUpdateMode.OnValidation)]
+    [InlineData(true, DataSourceUpdateMode.OnValidation)]
+    public void RadioButton_Checked_DataBindingWithoutImmediateWrites_PreservesSourceRefresh(
+        bool useBindingSource,
+        DataSourceUpdateMode updateMode)
+    {
+        RadioButtonBindingData data = new() { First = true };
+        using BindingSource bindingSource = new() { DataSource = data };
+        object source = useBindingSource ? bindingSource : data;
+        using GroupBox group = new() { BindingContext = new BindingContext() };
+        using RadioButton first = new();
+        using RadioButton second = new();
+        group.Controls.AddRange([first, second]);
+        first.DataBindings.Add(
+            nameof(RadioButton.Checked), source, nameof(data.First), true, DataSourceUpdateMode.OnPropertyChanged);
+        second.DataBindings.Add(nameof(RadioButton.Checked), source, nameof(data.Second), true, updateMode);
+        first.CreateControl();
+        second.CreateControl();
+        Assert.True(first.Checked);
+
+        second.Checked = true;
+
+        Assert.False(first.Checked);
+        Assert.False(second.Checked);
+        Assert.False(data.First);
+        Assert.False(data.Second);
+    }
+
+    [WinFormsFact]
+    public void RadioButton_Checked_DataBindingAfterSiblingThrows_StillReadsSource()
+    {
+        NotifyingRadioButtonBindingData data = new() { First = true };
+        using GroupBox group = new() { BindingContext = new BindingContext() };
+        using RadioButton first = new();
+        using RadioButton second = new();
+        group.Controls.AddRange([first, second]);
+        first.DataBindings.Add(
+            nameof(RadioButton.Checked), data, nameof(data.First), true, DataSourceUpdateMode.OnPropertyChanged);
+        second.DataBindings.Add(
+            nameof(RadioButton.Checked), data, nameof(data.Second), true, DataSourceUpdateMode.OnPropertyChanged);
+        first.CreateControl();
+        second.CreateControl();
+        EventHandler handler = (_, _) => throw new InvalidOperationException();
+        first.CheckedChanged += handler;
+
+        Assert.Throws<InvalidOperationException>(() => second.Checked = true);
+        first.CheckedChanged -= handler;
+
+        data.Second = true;
+        data.Second = false;
+
+        Assert.False(first.Checked);
+        Assert.False(second.Checked);
+        Assert.False(data.First);
+        Assert.False(data.Second);
+    }
+
+    [WinFormsTheory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void RadioButton_Checked_DataBindingSourceCallback_PreservesPushProtection(
+        bool useBindingSource,
+        bool throwOnRead)
+    {
+        RadioButtonBindingData data = new();
+        RadioButtonBindingParent parent = new(data);
+        using CallbackBindingSource source = new() { DataSource = data };
+        using GroupBox group = new() { BindingContext = new BindingContext() };
+        using RadioButton control = new();
+        group.Controls.Add(control);
+        Binding binding = control.DataBindings.Add(
+            nameof(RadioButton.Checked),
+            useBindingSource ? source : parent,
+            useBindingSource ? nameof(data.Second) : $"{nameof(parent.Child)}.{nameof(data.Second)}",
+            true,
+            DataSourceUpdateMode.OnPropertyChanged);
+        control.CreateControl();
+        Assert.True(binding.IsBinding);
+        Assert.False(control.Checked);
+        List<BindingCompleteEventArgs> completions = [];
+        binding.BindingComplete += (_, e) => completions.Add(e);
+        bool reading = false;
+        int reentrantReads = 0;
+        SetReadCallback(() =>
+        {
+            if (throwOnRead)
+            {
+                throw new InvalidOperationException("Source read failed.");
+            }
+
+            if (reading)
+            {
+                reentrantReads++;
+                return;
+            }
+
+            reading = true;
+            try
+            {
+                binding.ReadValue();
+            }
+            finally
+            {
+                reading = false;
+            }
+        });
+        data.Second = true;
+
+        Exception exception = Record.Exception(binding.ReadValue);
+        SetReadCallback(null);
+
+        Assert.Null(exception);
+        BindingCompleteEventArgs completion = Assert.Single(completions);
+        Assert.Equal(BindingCompleteContext.ControlUpdate, completion.BindingCompleteContext);
+        if (throwOnRead)
+        {
+            Assert.False(control.Checked);
+            Assert.Equal(BindingCompleteState.Exception, completion.BindingCompleteState);
+            Assert.IsType<InvalidOperationException>(completion.Exception.GetBaseException());
+            completions.Clear();
+
+            binding.ReadValue();
+
+            Assert.True(control.Checked);
+            Assert.Equal(BindingCompleteState.Success, Assert.Single(completions).BindingCompleteState);
+        }
+        else
+        {
+            Assert.True(control.Checked);
+            Assert.Equal(BindingCompleteState.Success, completion.BindingCompleteState);
+            Assert.Equal(0, reentrantReads);
+        }
+
+        void SetReadCallback(Action callback)
+        {
+            if (useBindingSource)
+            {
+                source.ReadCallback = callback;
+            }
+            else
+            {
+                parent.ReadCallback = callback;
+            }
+        }
+    }
+
+    [WinFormsTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RadioButton_Checked_DataBindingNeverControlUpdates_DoesNotRetainRemovedRecord(bool forceRead)
+    {
+        using BindingSource source = new();
+        using GroupBox group = new() { BindingContext = new BindingContext() };
+        using RadioButton control = new();
+        group.Controls.Add(control);
+        WeakReference removedRecord = BindAndRemoveRecord(source, control, forceRead);
+
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
+        GC.WaitForPendingFinalizers();
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
+
+        Assert.False(removedRecord.IsAlive);
+        GC.KeepAlive(control);
+        GC.KeepAlive(source);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static WeakReference BindAndRemoveRecord(BindingSource source, RadioButton control, bool forceRead)
+        {
+            RadioButtonBindingData original = new() { First = true };
+            source.DataSource = new BindingList<RadioButtonBindingData> { original, new() };
+            Binding binding = control.DataBindings.Add(
+                nameof(RadioButton.Checked), source, nameof(original.First), true, DataSourceUpdateMode.OnPropertyChanged);
+            control.CreateControl();
+            Assert.True(control.Checked);
+            WeakReference removedRecord = new(original);
+            binding.ControlUpdateMode = ControlUpdateMode.Never;
+            if (forceRead)
+            {
+                binding.ReadValue();
+            }
+
+            source.RemoveAt(0);
+
+            return removedRecord;
+        }
+    }
+
+    [WinFormsFact]
+    public void RadioButton_Checked_DataBindingOnValidation_DefersSourceUpdate()
+    {
+        RadioButtonBindingData data = new() { Third = true };
+        using GroupBox group = new() { BindingContext = new BindingContext() };
+        using RadioButton first = new();
+        using RadioButton second = new();
+        using RadioButton third = new();
+        group.Controls.AddRange([first, second, third]);
+        Binding firstBinding = first.DataBindings.Add(nameof(RadioButton.Checked), data, nameof(data.First));
+        Binding secondBinding = second.DataBindings.Add(nameof(RadioButton.Checked), data, nameof(data.Second));
+        Binding thirdBinding = third.DataBindings.Add(nameof(RadioButton.Checked), data, nameof(data.Third));
+        first.CreateControl();
+        second.CreateControl();
+        third.CreateControl();
+        Assert.True(firstBinding.IsBinding);
+        Assert.True(secondBinding.IsBinding);
+        Assert.True(thirdBinding.IsBinding);
+
+        second.Checked = true;
+
+        Assert.False(first.Checked);
+        Assert.True(second.Checked);
+        Assert.False(third.Checked);
+        Assert.False(data.First);
+        Assert.False(data.Second);
+        Assert.True(data.Third);
+    }
+
+    [WinFormsTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RadioButton_Checked_DataBindingDuringSiblingUpdate_AllowsOtherPropertiesAndExplicitReads(bool readChecked)
+    {
+        NotifyingRadioButtonBindingData data = new() { First = true };
+        using GroupBox group = new() { BindingContext = new BindingContext() };
+        using RadioButton first = new();
+        using RadioButton second = new();
+        group.Controls.AddRange([first, second]);
+        first.DataBindings.Add(
+            nameof(RadioButton.Checked), data, nameof(data.First), true, DataSourceUpdateMode.OnPropertyChanged);
+        Binding checkedBinding = second.DataBindings.Add(
+            nameof(RadioButton.Checked), data, nameof(data.Second), true, DataSourceUpdateMode.OnPropertyChanged);
+        second.DataBindings.Add(nameof(RadioButton.Text), data, nameof(data.First), true);
+        first.CreateControl();
+        second.CreateControl();
+        Assert.Equal(bool.TrueString, second.Text);
+        first.CheckedChanged += (_, _) =>
+        {
+            Assert.Equal(bool.FalseString, second.Text);
+            if (readChecked)
+            {
+                checkedBinding.ReadValue();
+            }
+        };
+
+        second.Checked = true;
+
+        Assert.False(first.Checked);
+        Assert.False(data.First);
+        Assert.Equal(!readChecked, second.Checked);
+        Assert.Equal(!readChecked, data.Second);
+        Assert.Equal(bool.FalseString, second.Text);
+    }
+
+    [WinFormsTheory]
+    [InlineData(8)]
+    [InlineData(9)]
+    [InlineData(10)]
+    [InlineData(11)]
+    public void RadioButton_ToggleSwitch_FontSize_DerivesSwitchGeometry(float fontSize)
+    {
+        using Font font = new(Control.DefaultFont.FontFamily, fontSize);
+        using RadioButton control = new()
+        {
+            Appearance = Appearance.ToggleSwitch,
+            VisualStylesMode = VisualStylesMode.Net11,
+            Font = font,
+            Text = "Toggle",
+            Padding = new Padding(2)
+        };
+
+        Rendering.CheckBox.ToggleSwitchMetrics metrics = Rendering.CheckBox.ToggleSwitchMetrics.Create(control);
+        Size preferredSize = control.GetPreferredSizeCore(Size.Empty);
+        int expectedHeight = Math.Max(
+            control.LogicalToDeviceUnits(13),
+            (int)(font.Height * 0.9f));
+
+        Assert.Equal(expectedHeight, metrics.SwitchHeight);
+        Assert.Equal(2 * expectedHeight, metrics.SwitchWidth);
+        Assert.True(metrics.HoverThumbDiameter > metrics.ThumbDiameter);
+        Assert.Equal(metrics.GetPreferredSize(control), preferredSize);
+    }
+
+    [WinFormsFact]
+    public void RadioButton_ToggleSwitch_ModernVisualStyles_PaintsAndAnimates()
+    {
+        using SystemVisualSettingsTestScope settingsScope = new(clientAreaAnimationEnabled: true);
+        using Panel parent = new();
+        using RadioButton control = new()
+        {
+            Appearance = Appearance.ToggleSwitch,
+            VisualStylesMode = VisualStylesMode.Net11,
+            Text = "Toggle",
+            Size = new Size(120, 32)
+        };
+        parent.Controls.Add(control);
+        control.CreateControl();
+
+        using Bitmap bitmap = new(control.Width, control.Height);
+        Exception exception = Record.Exception(() => control.DrawToBitmap(bitmap, control.ClientRectangle));
+        Assert.Null(exception);
+
+        control.Checked = true;
+        Assert.True(control.ToggleSwitchRenderer.IsRunning);
+    }
+
+    [WinFormsFact]
+    public void RadioButton_ToggleSwitch_RetainsMutualExclusion()
+    {
+        using Panel parent = new();
+        using RadioButton first = new()
+        {
+            Appearance = Appearance.ToggleSwitch,
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+        using RadioButton second = new()
+        {
+            Appearance = Appearance.ToggleSwitch,
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+        parent.Controls.Add(first);
+        parent.Controls.Add(second);
+
+        first.PerformClick();
+        second.PerformClick();
+
+        Assert.False(first.Checked);
+        Assert.True(second.Checked);
+    }
+
+    [WinFormsFact]
+    public void RadioButton_ToggleSwitch_ClassicVisualStyles_UsesClassicFallback()
+    {
+        using RadioButton classic = new()
+        {
+            Appearance = Appearance.ToggleSwitch,
+            VisualStylesMode = VisualStylesMode.Classic,
+            Text = "Toggle"
+        };
+        using RadioButton normal = new()
+        {
+            Appearance = Appearance.Normal,
+            VisualStylesMode = VisualStylesMode.Classic,
+            Text = "Toggle"
+        };
+
+        Assert.Equal(normal.GetPreferredSize(Size.Empty), classic.GetPreferredSize(Size.Empty));
+    }
+
+    [WinFormsFact]
+    public void RadioButton_ToggleSwitch_Dispose_DisposesRenderer()
+    {
+        using RadioButton control = new()
+        {
+            Appearance = Appearance.ToggleSwitch,
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+        Assert.NotEqual(IntPtr.Zero, control.Handle);
+
+        _ = control.ToggleSwitchRenderer;
+        control.Dispose();
+
+        Assert.Null(control.TestAccessor.Dynamic._toggleSwitchRenderer);
+    }
+
+    public static TheoryData<FlatStyle> ModernButtonFlatStyles => new()
+    {
+        FlatStyle.Standard,
+        FlatStyle.Flat,
+        FlatStyle.Popup
+    };
+
+    [WinFormsTheory]
+    [MemberData(nameof(ModernButtonFlatStyles))]
+    public void RadioButton_AppearanceButton_ModernVisualStyles_PaintsWithoutThrow(FlatStyle flatStyle)
+    {
+        using RadioButton control = new()
+        {
+            Appearance = Appearance.Button,
+            FlatStyle = flatStyle,
+            Size = new Size(120, 40),
+            Checked = true
+        };
+
+        control.VisualStylesMode = VisualStylesMode.Net11;
+
+        ButtonInternal.ButtonBaseAdapter adapter = flatStyle switch
+        {
+            FlatStyle.Standard => control.CreateStandardAdapter(),
+            FlatStyle.Popup => control.CreatePopupAdapter(),
+            _ => control.CreateFlatAdapter()
+        };
+
+        using Bitmap bitmap = new(control.Width, control.Height);
+        using Graphics graphics = Graphics.FromImage(bitmap);
+        PaintEventArgs e = new(graphics, new Rectangle(Point.Empty, control.Size));
+
+        // Appearance.Button under modern visual styles is delegated to the shared modern button renderer.
+        Exception exception = Record.Exception(() =>
+        {
+            adapter.PaintUp(e, CheckState.Checked);
+            adapter.PaintOver(e, CheckState.Checked);
+            adapter.PaintDown(e, CheckState.Checked);
+        });
+
+        Assert.Null(exception);
+    }
+
+    [WinFormsTheory]
+    [MemberData(nameof(ModernButtonFlatStyles))]
+    public void RadioButton_AppearanceNormal_ModernVisualStyles_UsesModernAdapter(FlatStyle flatStyle)
+    {
+        using RadioButton control = new()
+        {
+            Appearance = Appearance.Normal,
+            FlatStyle = flatStyle,
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+
+        ButtonInternal.ButtonBaseAdapter adapter = flatStyle switch
+        {
+            FlatStyle.Standard => control.CreateStandardAdapter(),
+            FlatStyle.Popup => control.CreatePopupAdapter(),
+            _ => control.CreateFlatAdapter()
+        };
+
+        Assert.IsType<ButtonInternal.RadioButtonModernAdapter>(adapter);
+    }
+
+    [WinFormsFact]
+    public void RadioButton_AppearanceChanged_RecreatesModernAdapter()
+    {
+        using RadioButton control = new()
+        {
+            Appearance = Appearance.Button,
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+
+        Assert.IsNotType<ButtonInternal.RadioButtonModernAdapter>(control.Adapter);
+
+        control.Appearance = Appearance.Normal;
+
+        Assert.IsType<ButtonInternal.RadioButtonModernAdapter>(control.Adapter);
+    }
+
+    [WinFormsTheory]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public void RadioButton_ModernGlyph_UsesExplicitBackColorWithoutTintingCheckedGlyph(bool isChecked, bool expectedAccent)
+    {
+        if (SystemInformation.HighContrast)
+        {
+            return;
+        }
+
+        Color accentColor = Application.SystemVisualSettings.AccentColor;
+        Color backgroundColor = Color.FromArgb(
+            accentColor.R ^ 0xFF,
+            accentColor.G ^ 0xFF,
+            accentColor.B ^ 0xFF);
+
+        using Panel parent = new() { BackColor = Color.White };
+        using RadioButton control = new()
+        {
+            BackColor = backgroundColor,
+            UseVisualStyleBackColor = true,
+            Checked = isChecked,
+            Size = new Size(40, 24),
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+        parent.Controls.Add(control);
+
+        using Bitmap bitmap = new(control.Width, control.Height);
+        using Graphics graphics = Graphics.FromImage(bitmap);
+        PaintEventArgs e = new(graphics, control.ClientRectangle);
+
+        control.CreateStandardAdapter().PaintUp(
+            e,
+            isChecked ? CheckState.Checked : CheckState.Unchecked);
+
+        Color backgroundPixel = bitmap.GetPixel(control.Width - 2, control.Height / 2);
+        Assert.Equal(backgroundColor.ToArgb(), backgroundPixel.ToArgb());
+        Assert.Equal(
+            expectedAccent,
+            CountPixels(bitmap, accentColor, channelTolerance: 24) > 0);
+    }
+
+    [WinFormsFact]
+    public void RadioButton_ModernGlyph_UsesExplicitBackColorWhenVisualStyleBackgroundDisabled()
+    {
+        using Panel parent = new() { BackColor = Color.White };
+        using RadioButton control = new()
+        {
+            BackColor = Color.Aqua,
+            Checked = false,
+            Text = string.Empty,
+            Size = new Size(40, 24),
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+
+        parent.Controls.Add(control);
+
+        using Bitmap bitmap = new(control.Width, control.Height);
+        using Graphics graphics = Graphics.FromImage(bitmap);
+        PaintEventArgs e = new(graphics, control.ClientRectangle);
+
+        control.CreateStandardAdapter().PaintUp(e, CheckState.Unchecked);
+
+        Color backgroundPixel = bitmap.GetPixel(control.Width - 2, control.Height / 2);
+        Assert.Equal(Color.Aqua.ToArgb(), backgroundPixel.ToArgb());
+    }
+
+    [WinFormsFact]
+    public void RadioButton_ModernGlyph_InheritedOpaqueBackColor_DoesNotPaintParentBackgroundImage()
+    {
+        using Bitmap backgroundImage = new(1, 1);
+        backgroundImage.SetPixel(0, 0, Color.Blue);
+        using GroupBox parent = new()
+        {
+            BackgroundImage = backgroundImage,
+            Size = new Size(80, 50),
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+        using RadioButton control = new()
+        {
+            Location = new Point(20, 20),
+            Size = new Size(40, 24),
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+        parent.Controls.Add(control);
+
+        using Bitmap bitmap = new(control.Width, control.Height);
+        using Graphics graphics = Graphics.FromImage(bitmap);
+        PaintEventArgs e = new(graphics, control.ClientRectangle);
+
+        control.CreateStandardAdapter().PaintUp(e, CheckState.Unchecked);
+
+        Assert.Equal(parent.BackColor.ToArgb(), bitmap.GetPixel(control.Width - 2, control.Height / 2).ToArgb());
+    }
+
+    [WinFormsFact]
+    public void RadioButton_ModernGlyph_UsesTranslucentBackColorWhenVisualStyleBackgroundEnabled()
+    {
+        Color parentBackColor = Color.White;
+        Color translucentBackColor = Color.FromArgb(128, Color.Aqua);
+
+        using Panel parent = new() { BackColor = parentBackColor };
+        using RadioButton control = new()
+        {
+            BackColor = translucentBackColor,
+            UseVisualStyleBackColor = true,
+            Checked = false,
+            Text = string.Empty,
+            Size = new Size(40, 24),
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+
+        parent.Controls.Add(control);
+
+        using Bitmap bitmap = new(control.Width, control.Height);
+        using Graphics graphics = Graphics.FromImage(bitmap);
+        graphics.Clear(parentBackColor);
+        PaintEventArgs e = new(graphics, control.ClientRectangle);
+
+        control.CreateStandardAdapter().PaintUp(e, CheckState.Unchecked);
+
+        Color backgroundPixel = bitmap.GetPixel(control.Width - 2, control.Height / 2);
+        Color expected = BlendColors(parentBackColor, translucentBackColor);
+        Assert.InRange(Math.Abs(backgroundPixel.R - expected.R), 0, 1);
+        Assert.InRange(Math.Abs(backgroundPixel.G - expected.G), 0, 1);
+        Assert.InRange(Math.Abs(backgroundPixel.B - expected.B), 0, 1);
+    }
+
+    [WinFormsFact]
+    public void RadioButton_ModernGlyph_RightToLeftHovered_DoesNotClipAtRightEdge()
+    {
+        using Panel parent = new() { BackColor = Color.Magenta };
+        using RadioButton control = new()
+        {
+            RightToLeft = RightToLeft.Yes,
+            Size = new Size(40, 24),
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+        control.FlatAppearance.BorderColor = Color.Black;
+        parent.Controls.Add(control);
+
+        control.TestAccessor.Dynamic.OnMouseEnter(EventArgs.Empty);
+        control.RadioGlyphRenderer.SetInteractionState(hovered: true, focused: false);
+        control.RadioGlyphRenderer.EndAnimation();
+        using Bitmap bitmap = new(control.Width, control.Height);
+        using Graphics graphics = Graphics.FromImage(bitmap);
+        PaintEventArgs e = new(graphics, control.ClientRectangle);
+
+        control.CreateStandardAdapter().PaintOver(e, CheckState.Unchecked);
+
+        for (int y = 0; y < bitmap.Height; y++)
+        {
+            Assert.Equal(parent.BackColor.ToArgb(), bitmap.GetPixel(bitmap.Width - 1, y).ToArgb());
+        }
+    }
+
+    [WinFormsFact]
+    public void RadioButton_ModernGlyph_DefaultCheckedColorUsesWindowsAccent()
+    {
+        if (SystemInformation.HighContrast)
+        {
+            return;
+        }
+
+        using RadioButton control = new() { VisualStylesMode = VisualStylesMode.Net11 };
+        Rendering.RadioButton.AnimatedRadioGlyphRenderer renderer = control.RadioGlyphRenderer;
+        renderer.NotifyCheckedChanged(newChecked: true);
+        using Bitmap bitmap = new(24, 24);
+        using Graphics graphics = Graphics.FromImage(bitmap);
+
+        renderer.DrawGlyph(
+            graphics,
+            new Rectangle(4, 4, 16, 16),
+            FlatStyle.Standard,
+            enabled: true,
+            hovered: false,
+            focused: false,
+            customOnColor: null,
+            customBorderColor: null);
+
+        Assert.True(CountPixels(bitmap, Application.SystemVisualSettings.AccentColor) > 0);
+    }
+
+    [WinFormsFact]
+    public void RadioButton_ModernGlyph_TransparentBackColor_CheckedUsesWindowsAccent()
+    {
+        if (SystemInformation.HighContrast)
+        {
+            return;
+        }
+
+        using Panel parent = new() { BackColor = Color.White };
+        using RadioButton control = new()
+        {
+            BackColor = Color.Transparent,
+            Checked = true,
+            Size = new Size(40, 24),
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+        parent.Controls.Add(control);
+
+        using Bitmap bitmap = new(control.Width, control.Height);
+        using Graphics graphics = Graphics.FromImage(bitmap);
+        PaintEventArgs e = new(graphics, control.ClientRectangle);
+
+        control.CreateStandardAdapter().PaintUp(e, CheckState.Checked);
+
+        Assert.True(
+            CountPixels(
+                bitmap,
+                Application.SystemVisualSettings.AccentColor,
+                channelTolerance: 24) > 0);
+    }
+
+    [WinFormsTheory]
+    [InlineData(0xFF, 0xB9, 0x00, 0, 0, 0)]
+    [InlineData(0x00, 0x66, 0xCC, 255, 255, 255)]
+    [InlineData(0x4D, 0x4D, 0x4D, 255, 255, 255)]
+    public void RadioButton_ModernGlyph_AccentUsesReadableDot(
+        int accentR,
+        int accentG,
+        int accentB,
+        int expectedR,
+        int expectedG,
+        int expectedB)
+    {
+        if (SystemInformation.HighContrast)
+        {
+            return;
+        }
+
+        using RadioButton control = new() { VisualStylesMode = VisualStylesMode.Net11 };
+        Rendering.RadioButton.AnimatedRadioGlyphRenderer renderer = control.RadioGlyphRenderer;
+        renderer.NotifyCheckedChanged(newChecked: true);
+        using Bitmap bitmap = new(24, 24);
+        using Graphics graphics = Graphics.FromImage(bitmap);
+        Color accent = Color.FromArgb(accentR, accentG, accentB);
+
+        renderer.DrawGlyph(
+            graphics,
+            new Rectangle(4, 4, 16, 16),
+            FlatStyle.Standard,
+            enabled: true,
+            hovered: false,
+            focused: false,
+            customOnColor: accent,
+            customBorderColor: null);
+
+        Assert.True(CountPixels(bitmap, Color.FromArgb(expectedR, expectedG, expectedB)) > 0);
+    }
+
+    [WinFormsFact]
+    public void RadioButton_ModernGlyph_HoverAndFocusUseIndependentAnimationChannels()
+    {
+        using SystemVisualSettingsTestScope settingsScope = new(clientAreaAnimationEnabled: true);
+        using RadioButton control = new() { VisualStylesMode = VisualStylesMode.Net11 };
+        Rendering.RadioButton.AnimatedRadioGlyphRenderer renderer = control.RadioGlyphRenderer;
+        renderer.SetInteractionState(hovered: false, focused: false);
+
+        renderer.SetInteractionState(hovered: true, focused: false);
+        renderer.EndAnimation();
+
+        Assert.Equal(1f, (float)renderer.TestAccessor.Dynamic._hoverCurrent);
+        Assert.Equal(0f, (float)renderer.TestAccessor.Dynamic._focusCurrent);
+
+        renderer.SetInteractionState(hovered: false, focused: true);
+
+        Assert.True(renderer.IsRunning);
+        Assert.Equal(0f, (float)renderer.TestAccessor.Dynamic._hoverTarget);
+        Assert.Equal(1f, (float)renderer.TestAccessor.Dynamic._focusTarget);
+    }
+
+    [WinFormsFact]
+    public void RadioButton_ModernGlyph_EndAnimation_StopsAndSettles()
+    {
+        using SystemVisualSettingsTestScope settingsScope = new(clientAreaAnimationEnabled: true);
+        using RadioButton control = new() { VisualStylesMode = VisualStylesMode.Net11 };
+        Assert.NotEqual(IntPtr.Zero, control.Handle);
+
+        Rendering.RadioButton.AnimatedRadioGlyphRenderer renderer = control.RadioGlyphRenderer;
+        renderer.NotifyCheckedChanged(newChecked: false);
+        renderer.NotifyCheckedChanged(newChecked: true);
+        Assert.True(renderer.IsRunning);
+
+        renderer.EndAnimation();
+
+        Assert.False(renderer.IsRunning);
+    }
+
+    private static int CountPixels(Bitmap bitmap, Color color)
+        => CountPixels(bitmap, color, channelTolerance: 0);
+
+    private static Color BlendColors(Color background, Color overlay)
+    {
+        int alpha = overlay.A;
+        int inverseAlpha = byte.MaxValue - alpha;
+
+        int red = ((overlay.R * alpha) + (background.R * inverseAlpha) + 127) / 255;
+        int green = ((overlay.G * alpha) + (background.G * inverseAlpha) + 127) / 255;
+        int blue = ((overlay.B * alpha) + (background.B * inverseAlpha) + 127) / 255;
+
+        return Color.FromArgb(red, green, blue);
+    }
+
+    private static int CountPixels(Bitmap bitmap, Color color, int channelTolerance)
+    {
+        int count = 0;
+
+        for (int y = 0; y < bitmap.Height; y++)
+        {
+            for (int x = 0; x < bitmap.Width; x++)
+            {
+                Color pixel = bitmap.GetPixel(x, y);
+                if (Math.Abs(pixel.R - color.R) <= channelTolerance
+                    && Math.Abs(pixel.G - color.G) <= channelTolerance
+                    && Math.Abs(pixel.B - color.B) <= channelTolerance)
+                {
+                    count++;
+                }
+            }
+        }
+
+        return count;
+    }
+
     [WinFormsFact]
     public void RadioButton_Ctor_Default()
     {
@@ -166,12 +1110,16 @@ public class RadioButtonTests : AbstractButtonBaseTests
         Assert.False(control.IsHandleCreated);
     }
 
+    // Undefined values, including combinations of declared alignments, are rejected and keep the previously set alignment.
     [WinFormsTheory]
     [InvalidEnumData<ContentAlignment>]
+    [MemberData(nameof(ContentAlignmentTestData.UndefinedCombinations), MemberType = typeof(ContentAlignmentTestData))]
     public void RadioButton_CheckAlign_SetInvalidValue_ThrowsInvalidEnumArgumentException(ContentAlignment value)
     {
         using RadioButton control = new();
+        control.CheckAlign = ContentAlignment.BottomRight;
         Assert.Throws<InvalidEnumArgumentException>("value", () => control.CheckAlign = value);
+        Assert.Equal(ContentAlignment.BottomRight, control.CheckAlign);
     }
 
     public static TheoryData<ContentAlignment> CheckAlignData =>
@@ -297,7 +1245,7 @@ public class RadioButtonTests : AbstractButtonBaseTests
         Assert.Equal(2, callCount);
     }
 
-    public static IEnumerable<object[]> TextAlign_Set_TestData()
+    public static IEnumerable<TheoryDataRow<bool, FlatStyle, ContentAlignment>> TextAlign_Set_TestData()
     {
         foreach (bool autoSize in new bool[] { true, false })
         {
@@ -305,7 +1253,7 @@ public class RadioButtonTests : AbstractButtonBaseTests
             {
                 foreach (ContentAlignment value in Enum.GetValues(typeof(ContentAlignment)))
                 {
-                    yield return new object[] { autoSize, flatStyle, value };
+                    yield return new(autoSize, flatStyle, value);
                 }
             }
         }
@@ -335,17 +1283,17 @@ public class RadioButtonTests : AbstractButtonBaseTests
         Assert.False(control.IsHandleCreated);
     }
 
-    public static IEnumerable<object[]> TextAlign_SetWithHandle_TestData()
+    public static IEnumerable<TheoryDataRow<bool, FlatStyle, ContentAlignment, int, int>> TextAlign_SetWithHandle_TestData()
     {
         foreach (bool autoSize in new bool[] { true, false })
         {
             foreach (ContentAlignment value in Enum.GetValues(typeof(ContentAlignment)))
             {
                 int expectedCallCount = value == ContentAlignment.MiddleLeft ? 0 : 1;
-                yield return new object[] { autoSize, FlatStyle.Flat, value, expectedCallCount, 0 };
-                yield return new object[] { autoSize, FlatStyle.Popup, value, expectedCallCount, 0 };
-                yield return new object[] { autoSize, FlatStyle.Standard, value, expectedCallCount, 0 };
-                yield return new object[] { autoSize, FlatStyle.System, value, expectedCallCount, expectedCallCount };
+                yield return new(autoSize, FlatStyle.Flat, value, expectedCallCount, 0);
+                yield return new(autoSize, FlatStyle.Popup, value, expectedCallCount, 0);
+                yield return new(autoSize, FlatStyle.Standard, value, expectedCallCount, 0);
+                yield return new(autoSize, FlatStyle.System, value, expectedCallCount, expectedCallCount);
             }
         }
     }
@@ -724,12 +1672,12 @@ public class RadioButtonTests : AbstractButtonBaseTests
         Assert.Equal(0, createdCallCount);
     }
 
-    public static IEnumerable<object[]> OnClick_TestData()
+    public static IEnumerable<TheoryDataRow<bool, EventArgs>> OnClick_TestData()
     {
         foreach (bool autoCheck in new bool[] { true, false })
         {
-            yield return new object[] { autoCheck, null };
-            yield return new object[] { autoCheck, new EventArgs() };
+            yield return new(autoCheck, null);
+            yield return new(autoCheck, new EventArgs());
         }
     }
 
@@ -765,12 +1713,12 @@ public class RadioButtonTests : AbstractButtonBaseTests
         Assert.False(control.IsHandleCreated);
     }
 
-    public static IEnumerable<object[]> OnClick_WithHandle_TestData()
+    public static IEnumerable<TheoryDataRow<bool, EventArgs, int>> OnClick_WithHandle_TestData()
     {
-        yield return new object[] { true, null, 1 };
-        yield return new object[] { true, new EventArgs(), 1 };
-        yield return new object[] { false, null, 0 };
-        yield return new object[] { false, new EventArgs(), 0 };
+        yield return new(true, null, 1);
+        yield return new(true, new EventArgs(), 1);
+        yield return new(false, null, 0);
+        yield return new(false, new EventArgs(), 0);
     }
 
     [WinFormsTheory]
@@ -1043,18 +1991,18 @@ public class RadioButtonTests : AbstractButtonBaseTests
         Assert.False(control.IsHandleCreated);
     }
 
-    public static IEnumerable<object[]> OnMouseUp_TestData()
+    public static IEnumerable<TheoryDataRow<FlatStyle, MouseEventArgs>> OnMouseUp_TestData()
     {
         foreach (FlatStyle flatStyle in Enum.GetValues(typeof(FlatStyle)))
         {
-            yield return new object[] { flatStyle, new MouseEventArgs(MouseButtons.None, 1, 2, 3, 4) };
-            yield return new object[] { flatStyle, new MouseEventArgs(MouseButtons.Left, 1, 2, 3, 4) };
-            yield return new object[] { flatStyle, new MouseEventArgs(MouseButtons.Middle, 1, 2, 3, 4) };
-            yield return new object[] { flatStyle, new MouseEventArgs(MouseButtons.Right, 1, 2, 3, 4) };
-            yield return new object[] { flatStyle, new HandledMouseEventArgs(MouseButtons.None, 1, 2, 3, 4) };
-            yield return new object[] { flatStyle, new HandledMouseEventArgs(MouseButtons.Left, 1, 2, 3, 4) };
-            yield return new object[] { flatStyle, new HandledMouseEventArgs(MouseButtons.Middle, 1, 2, 3, 4) };
-            yield return new object[] { flatStyle, new HandledMouseEventArgs(MouseButtons.Right, 1, 2, 3, 4) };
+            yield return new(flatStyle, new MouseEventArgs(MouseButtons.None, 1, 2, 3, 4));
+            yield return new(flatStyle, new MouseEventArgs(MouseButtons.Left, 1, 2, 3, 4));
+            yield return new(flatStyle, new MouseEventArgs(MouseButtons.Middle, 1, 2, 3, 4));
+            yield return new(flatStyle, new MouseEventArgs(MouseButtons.Right, 1, 2, 3, 4));
+            yield return new(flatStyle, new HandledMouseEventArgs(MouseButtons.None, 1, 2, 3, 4));
+            yield return new(flatStyle, new HandledMouseEventArgs(MouseButtons.Left, 1, 2, 3, 4));
+            yield return new(flatStyle, new HandledMouseEventArgs(MouseButtons.Middle, 1, 2, 3, 4));
+            yield return new(flatStyle, new HandledMouseEventArgs(MouseButtons.Right, 1, 2, 3, 4));
         }
     }
 
@@ -1095,19 +2043,19 @@ public class RadioButtonTests : AbstractButtonBaseTests
         Assert.False(control.IsHandleCreated);
     }
 
-    public static IEnumerable<object[]> OnMouseUp_MouseDown_TestData()
+    public static IEnumerable<TheoryDataRow<FlatStyle, MouseEventArgs, bool>> OnMouseUp_MouseDown_TestData()
     {
         foreach (FlatStyle flatStyle in Enum.GetValues(typeof(FlatStyle)))
         {
             bool expectedIsHandleCreated = flatStyle != FlatStyle.System;
-            yield return new object[] { flatStyle, new MouseEventArgs(MouseButtons.None, 1, 2, 3, 4), false };
-            yield return new object[] { flatStyle, new MouseEventArgs(MouseButtons.Left, 1, 2, 3, 4), expectedIsHandleCreated };
-            yield return new object[] { flatStyle, new MouseEventArgs(MouseButtons.Middle, 1, 2, 3, 4), false };
-            yield return new object[] { flatStyle, new MouseEventArgs(MouseButtons.Right, 1, 2, 3, 4), false };
-            yield return new object[] { flatStyle, new HandledMouseEventArgs(MouseButtons.None, 1, 2, 3, 4), false };
-            yield return new object[] { flatStyle, new HandledMouseEventArgs(MouseButtons.Left, 1, 2, 3, 4), expectedIsHandleCreated };
-            yield return new object[] { flatStyle, new HandledMouseEventArgs(MouseButtons.Middle, 1, 2, 3, 4), false };
-            yield return new object[] { flatStyle, new HandledMouseEventArgs(MouseButtons.Right, 1, 2, 3, 4), false };
+            yield return new(flatStyle, new MouseEventArgs(MouseButtons.None, 1, 2, 3, 4), false);
+            yield return new(flatStyle, new MouseEventArgs(MouseButtons.Left, 1, 2, 3, 4), expectedIsHandleCreated);
+            yield return new(flatStyle, new MouseEventArgs(MouseButtons.Middle, 1, 2, 3, 4), false);
+            yield return new(flatStyle, new MouseEventArgs(MouseButtons.Right, 1, 2, 3, 4), false);
+            yield return new(flatStyle, new HandledMouseEventArgs(MouseButtons.None, 1, 2, 3, 4), false);
+            yield return new(flatStyle, new HandledMouseEventArgs(MouseButtons.Left, 1, 2, 3, 4), expectedIsHandleCreated);
+            yield return new(flatStyle, new HandledMouseEventArgs(MouseButtons.Middle, 1, 2, 3, 4), false);
+            yield return new(flatStyle, new HandledMouseEventArgs(MouseButtons.Right, 1, 2, 3, 4), false);
         }
     }
 
@@ -1199,18 +2147,18 @@ public class RadioButtonTests : AbstractButtonBaseTests
         Assert.Equal(0, createdCallCount);
     }
 
-    public static IEnumerable<object[]> OnMouseUp_WithHandle_TestData()
+    public static IEnumerable<TheoryDataRow<FlatStyle, MouseEventArgs>> OnMouseUp_WithHandle_TestData()
     {
         foreach (FlatStyle flatStyle in Enum.GetValues(typeof(FlatStyle)))
         {
-            yield return new object[] { flatStyle, new MouseEventArgs(MouseButtons.None, 1, 2, 3, 4) };
-            yield return new object[] { flatStyle, new MouseEventArgs(MouseButtons.Left, 1, 2, 3, 4) };
-            yield return new object[] { flatStyle, new MouseEventArgs(MouseButtons.Middle, 1, 2, 3, 4) };
-            yield return new object[] { flatStyle, new MouseEventArgs(MouseButtons.Right, 1, 2, 3, 4) };
-            yield return new object[] { flatStyle, new HandledMouseEventArgs(MouseButtons.None, 1, 2, 3, 4) };
-            yield return new object[] { flatStyle, new HandledMouseEventArgs(MouseButtons.Left, 1, 2, 3, 4) };
-            yield return new object[] { flatStyle, new HandledMouseEventArgs(MouseButtons.Middle, 1, 2, 3, 4) };
-            yield return new object[] { flatStyle, new HandledMouseEventArgs(MouseButtons.Right, 1, 2, 3, 4) };
+            yield return new(flatStyle, new MouseEventArgs(MouseButtons.None, 1, 2, 3, 4));
+            yield return new(flatStyle, new MouseEventArgs(MouseButtons.Left, 1, 2, 3, 4));
+            yield return new(flatStyle, new MouseEventArgs(MouseButtons.Middle, 1, 2, 3, 4));
+            yield return new(flatStyle, new MouseEventArgs(MouseButtons.Right, 1, 2, 3, 4));
+            yield return new(flatStyle, new HandledMouseEventArgs(MouseButtons.None, 1, 2, 3, 4));
+            yield return new(flatStyle, new HandledMouseEventArgs(MouseButtons.Left, 1, 2, 3, 4));
+            yield return new(flatStyle, new HandledMouseEventArgs(MouseButtons.Middle, 1, 2, 3, 4));
+            yield return new(flatStyle, new HandledMouseEventArgs(MouseButtons.Right, 1, 2, 3, 4));
         }
     }
 
@@ -1619,6 +2567,112 @@ public class RadioButtonTests : AbstractButtonBaseTests
         public new void RescaleConstantsForDpi(int deviceDpiOld, int deviceDpiNew) => base.RescaleConstantsForDpi(deviceDpiOld, deviceDpiNew);
 
         public new void SetStyle(ControlStyles flag, bool value) => base.SetStyle(flag, value);
+    }
+
+    /// <summary>
+    ///  Provides independently bound selection properties without change notifications.
+    /// </summary>
+    private class RadioButtonBindingData
+    {
+        public virtual bool First { get; set; }
+
+        public virtual bool Second { get; set; }
+
+        public virtual bool Third { get; set; }
+    }
+
+    /// <summary>
+    ///  Gives distinct records equal values for object-equality comparisons.
+    /// </summary>
+    private class EqualRadioButtonBindingData : RadioButtonBindingData
+    {
+        public override bool Equals(object obj) => obj is EqualRadioButtonBindingData;
+
+        public override int GetHashCode() => 0;
+    }
+
+    /// <summary>
+    ///  Exercises callbacks from a nested binding path's current-item getter.
+    /// </summary>
+    private class RadioButtonBindingParent(RadioButtonBindingData child)
+    {
+        public Action ReadCallback { get; set; }
+
+        public RadioButtonBindingData Child
+        {
+            get
+            {
+                ReadCallback?.Invoke();
+
+                return child;
+            }
+        }
+    }
+
+    /// <summary>
+    ///  Exercises callbacks from the CurrencyManager's current-item indexer.
+    /// </summary>
+    private class CallbackBindingSource : BindingSource
+    {
+        public Action ReadCallback { get; set; }
+
+        public override object this[int index]
+        {
+            get
+            {
+                ReadCallback?.Invoke();
+
+                return base[index];
+            }
+            set => base[index] = value;
+        }
+    }
+
+    /// <summary>
+    ///  Refreshes bindings reentrantly when a selection property changes.
+    /// </summary>
+    private class NotifyingRadioButtonBindingData : RadioButtonBindingData, INotifyPropertyChanged
+    {
+        public event PropertyChangedEventHandler PropertyChanged;
+
+        public override bool First
+        {
+            get;
+            set
+            {
+                if (field != value)
+                {
+                    field = value;
+                    PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(First)));
+                }
+            }
+        }
+
+        public override bool Second
+        {
+            get;
+            set
+            {
+                if (field != value)
+                {
+                    field = value;
+                    PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Second)));
+                }
+            }
+        }
+
+        public override bool Third
+        {
+            get;
+            set
+            {
+                if (field != value)
+                {
+                    field = value;
+                    PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Third)));
+                }
+            }
+        }
     }
 
     private class TestRadioButton : RadioButton

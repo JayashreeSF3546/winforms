@@ -2,6 +2,7 @@
 ' The .NET Foundation licenses this file to you under the MIT license.
 
 Imports System.ComponentModel
+Imports System.Threading.Tasks
 Imports System.Windows.Forms
 Imports FluentAssertions
 Imports Microsoft.DotNet.RemoteExecutor
@@ -20,6 +21,8 @@ Namespace Microsoft.VisualBasic.Forms.Tests
             ColorMode.Should.Be(SystemColorMode.Classic)
             ColorMode = SystemColorMode.Dark
             ColorMode.Should.Be(SystemColorMode.Dark)
+
+            VisualStylesMode.Should.Be(VisualStylesMode.Classic)
 
             EnableVisualStyles.Should.Be(False)
             EnableVisualStyles = True
@@ -114,19 +117,50 @@ Namespace Microsoft.VisualBasic.Forms.Tests
         End Sub
 
         <Fact>
-        Public Sub ShowHideSplashScreenSuccess()
-            Dim testCode As Action
+        Public Sub OnInitialize_ApplyApplicationDefaults_VisualStylesModeFlowsToApplication()
+            If RemoteExecutor.IsSupported Then
+                Dim test As Action =
+                    Sub()
+                        Dim appModel As New SubWindowsFormsApplicationBase() With
+                        {
+                            .EnableVisualStylesCore = True
+                        }
+
+                        AddHandler appModel.ApplyApplicationDefaults,
+                            Sub(sender, e)
+                                e.VisualStylesMode = VisualStylesMode.Latest
+                            End Sub
+
+                        appModel.CallOnInitialize(Array.Empty(Of String)()).Should.BeTrue()
+                        System.Windows.Forms.Application.DefaultVisualStylesMode.Should.Be(VisualStylesMode.Latest)
+                    End Sub
+
+                Using handle As RemoteInvokeHandle = RemoteExecutor.Invoke(test)
+                    handle.ExitCode.Should.Be(RemoteExecutor.SuccessExitCode)
+                End Using
+            End If
+        End Sub
+
+        <WinFormsFact>
+        Public Async Function ShowHideSplashScreenSuccess() As Task
             Using form1 As New Form
+                Dim shown As New TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+                AddHandler form1.Shown, Sub(sender, e) shown.SetResult()
+
                 SplashScreen = form1
-                Dim handle As IntPtr = form1.Handle
-                testCode = Sub() ShowSplashScreen()
+                Dim testCode As Action = Sub() ShowSplashScreen()
                 testCode.Should.NotThrow()
+
+                ' Let the splash thread create the handle and start pumping messages before invoking disposal.
+                Await shown.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken)
 
                 testCode = Sub() HideSplashScreen()
                 testCode.Should.NotThrow()
+
+                form1.IsDisposed.Should.BeTrue()
+                SplashScreen.Should.BeNull()
             End Using
-            SplashScreen = Nothing
-        End Sub
+        End Function
 
         <WinFormsTheory>
         <ClassData(GetType(EnumTestValidData(Of AuthenticationMode)))>
@@ -157,6 +191,20 @@ Namespace Microsoft.VisualBasic.Forms.Tests
                 testCode.Should.NotThrow()
             End If
         End Sub
+
+        Private NotInheritable Class SubWindowsFormsApplicationBase
+            Inherits WindowsFormsApplicationBase
+
+            Public Function CallOnInitialize(commandLineArgs As String()) As Boolean
+                Return MyBase.OnInitialize(Array.AsReadOnly(commandLineArgs))
+            End Function
+
+            Public WriteOnly Property EnableVisualStylesCore As Boolean
+                Set(value As Boolean)
+                    EnableVisualStyles = value
+                End Set
+            End Property
+        End Class
 
     End Class
 End Namespace

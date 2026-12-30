@@ -403,7 +403,10 @@ public unsafe partial class WebBrowserBase : Control
             case PInvokeCore.WM_MOUSEACTIVATE:
                 if (!DesignMode)
                 {
-                    if (_containingControl is not null && _containingControl.ActiveControl != this)
+                    // Only take focus when we aren't already the active control. Refocusing on every click
+                    // pulls focus away from the hosted document mid-click, which breaks double-click
+                    // text selection (https://github.com/dotnet/winforms/issues/2910).
+                    if (_containingControl is not null && !IsActiveControlOf(_containingControl))
                     {
                         Focus();
                     }
@@ -701,6 +704,28 @@ public unsafe partial class WebBrowserBase : Control
         }
     }
 
+    /// <summary>
+    ///  Determines whether this control is the active control of <paramref name="containerControl"/>.
+    /// </summary>
+    /// <remarks>
+    ///  <para>
+    ///   When this control is hosted in a nested <see cref="ContainerControl"/> (for example a
+    ///   <see cref="SplitContainer"/> or a <see cref="UserControl"/>), the outer container's
+    ///   <see cref="ContainerControl.ActiveControl"/> is the nested container rather than this control,
+    ///   so the chain of active controls is followed down through any nested containers.
+    ///  </para>
+    /// </remarks>
+    private bool IsActiveControlOf(ContainerControl containerControl)
+    {
+        Control? activeControl = containerControl.ActiveControl;
+        while (activeControl != this && activeControl is ContainerControl nestedContainer)
+        {
+            activeControl = nestedContainer.ActiveControl;
+        }
+
+        return activeControl == this;
+    }
+
     internal WebBrowserContainer CreateWebBrowserContainer() =>
         _wbContainer ??= new WebBrowserContainer(this);
 
@@ -832,16 +857,20 @@ public unsafe partial class WebBrowserBase : Control
             // First, create the ActiveX control
             Debug.Assert(_activeXInstance is null, "activeXInstance must be null");
 
-            HRESULT hr = PInvokeCore.CoCreateInstance(
-                in _clsid,
-                null,
-                CLSCTX.CLSCTX_INPROC_SERVER,
-                IID.GetRef<IUnknown>(),
-                out void* unknown);
+            // The RCW retains its own reference; leaving CoCreateInstance's reference outstanding
+            // would keep the native browser alive even after FinalReleaseComObject during disposal.
+            using ComScope<IUnknown> unknown = new(null);
+            fixed (Guid* clsid = &_clsid)
+            {
+                PInvokeCore.CoCreateInstance(
+                    clsid,
+                    null,
+                    CLSCTX.CLSCTX_INPROC_SERVER,
+                    IID.Get<IUnknown>(),
+                    unknown).ThrowOnFailure();
+            }
 
-            hr.ThrowOnFailure();
-
-            _activeXInstance = ComHelpers.GetObjectForIUnknown((IUnknown*)unknown);
+            _activeXInstance = ComHelpers.GetObjectForIUnknown(unknown);
 
             Debug.Assert(_activeXInstance is not null, "w/o an exception being thrown we must have an object...");
 
@@ -893,7 +922,10 @@ public unsafe partial class WebBrowserBase : Control
             {
                 // Simply setting the site to the ActiveX control should activate it.
                 // And this will take us to the Running state.
-                _axOleObject!.SetClientSite(ComHelpers.GetComPointer<IOleClientSite>(ActiveXSite));
+                // SetClientSite borrows this reference and retains its own. Without releasing our
+                // temporary reference, the site CCW roots the managed host after native browser destruction.
+                using var clientSite = ComHelpers.GetComScope<IOleClientSite>(ActiveXSite);
+                _axOleObject!.SetClientSite(clientSite);
             }
 
             // We start receiving events now (but we do this only if we are not in DesignMode).

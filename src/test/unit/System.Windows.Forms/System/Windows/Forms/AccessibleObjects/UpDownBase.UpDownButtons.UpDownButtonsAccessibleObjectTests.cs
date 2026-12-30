@@ -51,7 +51,7 @@ public class UpDownBase_UpDownButtons_UpDownButtonsAccessibleObject
         Assert.False(upDownBase.IsHandleCreated);
     }
 
-    public static IEnumerable<object[]> UpDownButtonsAccessibleObject_GetPropertyValue_ControlType_IsExpected_ForCustomRole_TestData()
+    public static IEnumerable<TheoryDataRow<AccessibleRole>> UpDownButtonsAccessibleObject_GetPropertyValue_ControlType_IsExpected_ForCustomRole_TestData()
     {
         Array roles = Enum.GetValues(typeof(AccessibleRole));
 
@@ -62,7 +62,7 @@ public class UpDownBase_UpDownButtons_UpDownButtonsAccessibleObject
                 continue; // The test checks custom roles
             }
 
-            yield return new object[] { role };
+            yield return new(role);
         }
     }
 
@@ -222,6 +222,39 @@ public class UpDownBase_UpDownButtons_UpDownButtonsAccessibleObject
         Assert.Equal(upButton, accessibleObject.FragmentNavigate(NavigateDirection.NavigateDirection_FirstChild));
         Assert.Equal(downButton, accessibleObject.FragmentNavigate(NavigateDirection.NavigateDirection_LastChild));
         Assert.False(domainUpDown.IsHandleCreated);
+    }
+
+    [WinFormsFact]
+    public void UpDownButtonsAccessibleObject_ModernLayout_HitTestsAndInvokesDirection()
+    {
+        using NumericUpDown numericUpDown = new()
+        {
+            VisualStylesMode = VisualStylesMode.Net11,
+            AutoSize = true,
+            Size = new Size(160, 40)
+        };
+        numericUpDown.CreateControl();
+
+        if (!numericUpDown.UseSideBySideButtons)
+        {
+            return;
+        }
+
+        UpDownButtonsAccessibleObject accessibleObject =
+            (UpDownButtonsAccessibleObject)numericUpDown.UpDownButtonsInternal.AccessibilityObject;
+        AccessibleObject upButton = accessibleObject.GetChild(0);
+        AccessibleObject downButton = accessibleObject.GetChild(1);
+        Rectangle upBounds = upButton.Bounds;
+        Rectangle downBounds = downButton.Bounds;
+
+        Assert.NotEqual(Rectangle.Empty, upBounds);
+        Assert.NotEqual(Rectangle.Empty, downBounds);
+        Assert.False(upBounds.IntersectsWith(downBounds));
+        Assert.Same(upButton, accessibleObject.HitTest(upBounds.X + (upBounds.Width / 2), upBounds.Y + (upBounds.Height / 2)));
+
+        decimal value = numericUpDown.Value;
+        upButton.DoDefaultAction();
+        Assert.Equal(value + 1, numericUpDown.Value);
     }
 
     private class SubUpDownBase : UpDownBase

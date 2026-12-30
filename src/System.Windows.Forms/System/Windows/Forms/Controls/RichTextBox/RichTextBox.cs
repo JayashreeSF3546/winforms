@@ -74,6 +74,12 @@ public partial class RichTextBox : TextBoxBase
     private short _curSelType;
     private object? _oleCallback;
 
+    // Private windows used to validate RTF before it is loaded into a control on this thread.
+    [ThreadStatic]
+    private static HWND s_singleLineRtfValidationWindow;
+    [ThreadStatic]
+    private static HWND s_multilineRtfValidationWindow;
+
     private static int[]? s_shortcutsToDisable;
     private static int s_richEditMajorVersion = 3;
 
@@ -309,7 +315,9 @@ public partial class RichTextBox : TextBoxBase
 
             // Remove the WS_BORDER style from the control, if we're trying to set it,
             // to prevent the control from displaying the single point rectangle around the 3D border
-            if (BorderStyle == BorderStyle.FixedSingle && ((cp.Style & (int)WINDOW_STYLE.WS_BORDER) != 0))
+            if (EffectiveVisualStylesMode < VisualStylesMode.Net11
+                && BorderStyle == BorderStyle.FixedSingle
+                && ((cp.Style & (int)WINDOW_STYLE.WS_BORDER) != 0))
             {
                 cp.Style &= ~(int)WINDOW_STYLE.WS_BORDER;
                 cp.ExStyle |= (int)WINDOW_EX_STYLE.WS_EX_CLIENTEDGE;
@@ -319,7 +327,34 @@ public partial class RichTextBox : TextBoxBase
         }
     }
 
-    // public bool CanUndo {}; <-- inherited from TextBoxBase
+    /// <summary>
+    ///  RichEdit (<c>MSFTEDIT</c>) reserves its own border and scrollbar space during
+    ///  <c>WM_NCCALCSIZE</c>, so the modern Visual Styles padding band is carved on top of the client
+    ///  rectangle the native handler produces.
+    /// </summary>
+    private protected override bool ReservesNativeNonClientArea => true;
+
+    /// <summary>
+    ///  RichEdit reserves the scrollbar space itself while processing <c>WM_NCCALCSIZE</c> (see
+    ///  <see cref="ReservesNativeNonClientArea"/>). Return the configured reservation for preferred-size
+    ///  measurement; the native client-area calculation explicitly excludes it.
+    /// </summary>
+    private protected override Padding GetScrollBarPadding()
+    {
+        Padding padding = Padding.Empty;
+
+        if (Multiline && !WordWrap && (ScrollBars & RichTextBoxScrollBars.Horizontal) != 0)
+        {
+            padding.Bottom = SystemInformation.GetHorizontalScrollBarHeightForDpi(DeviceDpiInternal);
+        }
+
+        if (Multiline && (ScrollBars & RichTextBoxScrollBars.Vertical) != 0)
+        {
+            padding.Right = SystemInformation.GetVerticalScrollBarWidthForDpi(DeviceDpiInternal);
+        }
+
+        return padding;
+    }
 
     /// <summary>
     ///  Controls whether or not the rich edit control will automatically highlight URLs.
@@ -425,6 +460,12 @@ public partial class RichTextBox : TextBoxBase
 
     internal override Size GetPreferredSizeCore(Size proposedConstraints)
     {
+        if (EffectiveVisualStylesMode >= VisualStylesMode.Net11)
+        {
+            // TextBoxBase owns the modern inset, user Padding, and scrollbar geometry.
+            return base.GetPreferredSizeCore(proposedConstraints);
+        }
+
         Size scrollBarPadding = Size.Empty;
 
         // If the RTB is multiline, we won't have a horizontal scrollbar.
@@ -645,6 +686,7 @@ public partial class RichTextBox : TextBoxBase
                 using (LayoutTransaction.CreateTransactionIf(AutoSize, ParentInternal, this, PropertyNames.ScrollBars))
                 {
                     _richTextBoxFlags[s_scrollBarsSection] = (int)value;
+                    CommonProperties.xClearPreferredSizeCache(this);
                     RecreateHandle();
                 }
             }
@@ -1803,21 +1845,24 @@ public partial class RichTextBox : TextBoxBase
 
             // Using FindInternal here because RichEdit handles position/length differently than .NET strings
             // depending on characters and text formatting elements involved.
-            int startIndex = FindInternal(kashidaString, position, position + str.Length, options);
-            if (startIndex == -1)
+            // Probe forward without WholeWord, so the first kashida in the match is found even when
+            // the caller searched in reverse or for whole words.
+            int kashidaPosition = FindInternal(kashidaString, position, position + str.Length, RichTextBoxFinds.None);
+            if (kashidaPosition == -1)
             {
                 // No kashida in the string
                 chrg.cpMax = position + str.Length;
             }
             else
             {
-                // There's at least one kashida
+                // There's at least one kashida. FindInternal returns a text position, so convert
+                // it to an index into the search string.
                 int searchingCursor; // index into search string
                 int foundCursor; // index into Text
-                for (searchingCursor = startIndex, foundCursor = position + startIndex; searchingCursor < str.Length;
+                for (searchingCursor = kashidaPosition - position, foundCursor = kashidaPosition; searchingCursor < str.Length;
                     searchingCursor++, foundCursor++)
                 {
-                    while (FindInternal(kashidaString, foundCursor, foundCursor + 1, options) != -1 && str[searchingCursor] != kashida)
+                    while (FindInternal(kashidaString, foundCursor, foundCursor + 1, RichTextBoxFinds.None) != -1 && str[searchingCursor] != kashida)
                     {
                         foundCursor++;
                     }
@@ -2247,6 +2292,68 @@ public partial class RichTextBox : TextBoxBase
         => (int)PInvokeCore.SendMessage(this, PInvokeCore.EM_EXLINEFROMCHAR, 0, index);
 
     /// <summary>
+    ///  Scrolls the caret into view, showing as much of the surrounding text as possible. This overrides
+    ///  the base edit-control behavior so the RichEdit-specific handling lives with the RichTextBox.
+    /// </summary>
+    private protected override unsafe void ScrollToCaretCore()
+    {
+        using ComScope<IRichEditOle> richEdit = new(null);
+
+        if (PInvokeCore.SendMessage(
+            hWnd: this,
+            Msg: PInvokeCore.EM_GETOLEINTERFACE,
+            wParam: 0,
+            lParam: (void**)richEdit) == 0)
+        {
+            // No OLE interface available; fall back to the plain edit behavior.
+            base.ScrollToCaretCore();
+            return;
+        }
+
+        using var textDocument = richEdit.TryQuery<ITextDocument>(out HRESULT hr);
+
+        if (hr.Succeeded)
+        {
+            // When the user calls RichTextBox::ScrollToCaret we want the RichTextBox to show as much text as
+            // possible. Here is how we do that:
+            //
+            //  1. We scroll the RichTextBox all the way to the bottom so the last line of text is the last visible line.
+            //  2. We get the first visible line.
+            //  3. If the first visible line is smaller than the start of the selection, then we are done:
+            //      The selection fits inside the RichTextBox display rectangle.
+            //  4. Otherwise, scroll the selection to the top of the RichTextBox.
+
+            GetSelectionStartAndLength(out int selStart, out int selLength);
+            int selStartLine = GetLineFromCharIndex(selStart);
+
+            using ComScope<ITextRange> windowTextRange = new(null);
+            textDocument.Value->Range(WindowText.Length - 1, WindowText.Length - 1, windowTextRange).ThrowOnFailure();
+
+            // 1. Scroll the RichTextBox all the way to the bottom
+            windowTextRange.Value->ScrollIntoView((int)tomConstants.tomEnd).ThrowOnFailure();
+
+            // 2. Get the first visible line.
+            int firstVisibleLine = (int)PInvokeCore.SendMessage(this, PInvokeCore.EM_GETFIRSTVISIBLELINE);
+
+            // 3. If the first visible line is smaller than the start of the selection, we are done.
+            if (firstVisibleLine <= selStartLine)
+            {
+                return;
+            }
+            else
+            {
+                // 4. Scroll the selection to the top of the RichTextBox.
+                using ComScope<ITextRange> selectionTextRange = new(null);
+                textDocument.Value->Range(selStart, selStart + selLength, selectionTextRange).ThrowOnFailure();
+                selectionTextRange.Value->ScrollIntoView((int)tomConstants.tomStart).ThrowOnFailure();
+                return;
+            }
+        }
+
+        base.ScrollToCaretCore();
+    }
+
+    /// <summary>
     ///  Returns the location of the character at the given index.
     /// </summary>
     public override unsafe Point GetPositionFromCharIndex(int index)
@@ -2500,6 +2607,11 @@ public partial class RichTextBox : TextBoxBase
 
         SendZoomFactor(_zoomMultiplier);
 
+        // RichEdit does not send the WM_CTLCOLOR messages that a plain EDIT control uses to lazily trigger
+        // the modern Visual Styles client-area carve, so provoke it explicitly once the handle exists.
+        // This is a no-op unless EffectiveVisualStylesMode is Net11 or above.
+        RecalculateVisualStylesClientArea();
+
         SystemEvents.UserPreferenceChanged += UserPreferenceChangedHandler;
     }
 
@@ -2645,6 +2757,10 @@ public partial class RichTextBox : TextBoxBase
             _ => throw new InvalidEnumArgumentException(nameof(fileType), (int)fileType, typeof(RichTextBoxStreamType)),
         };
 
+        // Creating the handle restores cached text through StreamIn, which resets the edit stream,
+        // so the handle must exist before StreamOut captures the destination stream. Use Handle so the
+        // cross-thread check still runs before handle creation.
+        _ = Handle;
         StreamOut(data, flags, includeCrLfs: true);
     }
 
@@ -2817,25 +2933,38 @@ public partial class RichTextBox : TextBoxBase
             encodedBytes = (CodePagesEncodingProvider.Instance.GetEncoding(0) ?? Encoding.UTF8).GetBytes(str);
         }
 
-        _editStream = new MemoryStream(encodedBytes.Length);
-        _editStream.Write(encodedBytes, 0, encodedBytes.Length);
-        _editStream.Position = 0;
-        StreamIn(_editStream, flags);
+        using MemoryStream stream = new(encodedBytes);
+        StreamIn(stream, flags, isPrivateStream: true);
     }
 
-    private void StreamIn(Stream data, uint flags)
+    /// <summary>
+    ///  Loads <paramref name="data"/> into this control.
+    /// </summary>
+    /// <param name="data">The stream to load.</param>
+    /// <param name="flags">The EM_STREAMIN format flags.</param>
+    /// <param name="isPrivateStream">
+    ///  <see langword="true"/> if no other code can reach <paramref name="data"/>, so checked RTF can be read from it
+    ///  again without keeping a copy.
+    /// </param>
+    private void StreamIn(Stream data, uint flags, bool isPrivateStream = false)
     {
-        // Clear out the selection only if we are replacing all the text.
-        if ((flags & PInvoke.SFF_SELECTION) == 0)
-        {
-            CHARRANGE range = default;
-            PInvokeCore.SendMessage(this, PInvokeCore.EM_EXSETSEL, 0, ref range);
-        }
+        // Creating the handle can stream cached content into the control, so it has to happen before the edit
+        // stream below is set up.
+        _ = Handle;
+
+        // Code run while streaming, such as a SelectionChanged handler or the stream itself, can start another
+        // load or save, so give the stream of any operation already in progress back when done.
+        Stream? previousEditStream = _editStream;
+        MemoryStream? validatedRtf = null;
 
         try
         {
             _editStream = data;
             Debug.Assert(data is not null, "StreamIn passed a null stream");
+
+            int cookieVal = (flags & PInvoke.SF_UNICODE) != 0
+                ? INPUT | UNICODE
+                : INPUT | ANSI;
 
             // If SF_RTF is requested then check for the RTF tag at the start
             // of the file. We don't load if the tag is not there.
@@ -2850,7 +2979,7 @@ public partial class RichTextBox : TextBoxBase
                     // When we reading with `ReadExactly`, we usually will get overshoot at this point anyway in most cases
                     // and then know that the format cannot be correct. So, we're packing this and throw, but we still need
                     // to throw an `ArgumentException` to not introduce a breaking change.
-                    _editStream.ReadExactly(bytes, (int)streamStart, SZ_RTF_TAG.Length);
+                    _editStream.ReadExactly(bytes, 0, SZ_RTF_TAG.Length);
                 }
                 catch (EndOfStreamException ex)
                 {
@@ -2866,26 +2995,48 @@ public partial class RichTextBox : TextBoxBase
 
                 // put us back at the start of the file
                 _editStream.Position = streamStart;
-            }
 
-            int cookieVal = 0;
-
-            // set up structure to do stream operation
-            EDITSTREAM es = default;
-
-            cookieVal = (flags & PInvoke.SF_UNICODE) != 0
-                ? INPUT | UNICODE
-                : INPUT | ANSI;
-
-            if ((flags & PInvoke.SF_RTF) != 0)
-            {
                 cookieVal |= RTF;
+
+                // The native reader reports malformed RTF only after it has already replaced content, so reject
+                // such RTF before this control is changed. Load only the bytes that were checked: code that runs
+                // before the load, such as a SelectionChanged handler, could change a stream other code can reach,
+                // so keep a copy of what such a stream returned.
+                if (!isPrivateStream)
+                {
+                    validatedRtf = new MemoryStream();
+                    _editStream = new RecordingStream(data, validatedRtf);
+                }
+
+                if (IsRtfRejected(cookieVal, flags))
+                {
+                    throw new InvalidOperationException(SR.LoadTextError);
+                }
+
+                if (validatedRtf is null)
+                {
+                    data.Position = streamStart;
+                }
+                else
+                {
+                    validatedRtf.Position = 0;
+                    _editStream = validatedRtf;
+                }
             }
             else
             {
                 cookieVal |= TEXTLF;
             }
 
+            // Clear out the selection only if we are replacing all the text.
+            if ((flags & PInvoke.SFF_SELECTION) == 0)
+            {
+                CHARRANGE range = default;
+                PInvokeCore.SendMessage(this, PInvokeCore.EM_EXSETSEL, 0, ref range);
+            }
+
+            // set up structure to do stream operation
+            EDITSTREAM es = default;
             es.dwCookie = (UIntPtr)cookieVal;
             EDITSTREAMCALLBACK callback = EditStreamProc;
             es.pfnCallback = Marshal.GetFunctionPointerForDelegate(callback);
@@ -2921,8 +3072,95 @@ public partial class RichTextBox : TextBoxBase
         }
         finally
         {
-            // release any storage space held.
-            _editStream = null;
+            _editStream = previousEditStream;
+            validatedRtf?.Dispose();
+        }
+    }
+
+    /// <summary>
+    ///  Loads the RTF from the current edit stream into a private Rich Edit window and reports whether the native
+    ///  reader rejects it.
+    /// </summary>
+    /// <remarks>
+    ///  <para>
+    ///   The live load reads an embedded object's data whenever this control's callback provides storage for it,
+    ///   and fails on malformed data. Validation reads the data of every embedded object, unless this control has
+    ///   no callback, so malformed object data is rejected whatever the callback's policy. Validation refuses to
+    ///   insert the objects, so they aren't created, and it never calls a callback from
+    ///   <see cref="CreateRichEditOleCallback"/>. Each thread keeps one validation window per line mode for reuse.
+    ///  </para>
+    /// </remarks>
+    private unsafe bool IsRtfRejected(int cookieVal, uint flags)
+    {
+        bool multiline = (WindowStyle & (WINDOW_STYLE)PInvoke.ES_MULTILINE) != 0;
+        ref HWND cachedWindow = ref multiline ? ref s_multilineRtfValidationWindow : ref s_singleLineRtfValidationWindow;
+
+        // Take the cached window, so a load that starts during this validation creates its own window.
+        HWND validationWindow = cachedWindow;
+        cachedWindow = default;
+
+        if (validationWindow.IsNull)
+        {
+            validationWindow = PInvoke.CreateWindowEx(
+                dwExStyle: default,
+                PInvoke.MSFTEDIT_CLASS,
+                lpWindowName: null,
+                multiline ? (WINDOW_STYLE)PInvoke.ES_MULTILINE : default,
+                X: 0,
+                Y: 0,
+                nWidth: 0,
+                nHeight: 0,
+                HWND.HWND_MESSAGE,
+                hMenu: default,
+                hInstance: default,
+                lpParam: null);
+
+            if (validationWindow.IsNull)
+            {
+                throw new Win32Exception();
+            }
+
+            // Match this control's unlimited programmatic text length. Validation is never undone.
+            PInvokeCore.SendMessage(validationWindow, PInvokeCore.EM_SETUNDOLIMIT);
+            PInvokeCore.SendMessage(validationWindow, PInvokeCore.EM_EXLIMITTEXT, 0, int.MaxValue);
+        }
+
+        try
+        {
+            // A new callback keeps validation away from the live callback's state.
+            OleCallback? validationCallback = null;
+            if (_oleCallback is not null)
+            {
+                validationCallback = new OleCallback(this, isValidating: true);
+                using var oleCallback = ComHelpers.GetComScope<IRichEditOleCallback>(validationCallback);
+                PInvokeCore.SendMessage(validationWindow, PInvokeCore.EM_SETOLECALLBACK, 0, (nint)oleCallback);
+            }
+
+            EDITSTREAM es = default;
+            es.dwCookie = (UIntPtr)cookieVal;
+            EDITSTREAMCALLBACK callback = EditStreamProc;
+            es.pfnCallback = Marshal.GetFunctionPointerForDelegate(callback);
+
+            PInvokeCore.SendMessage(validationWindow, PInvokeCore.EM_STREAMIN, (WPARAM)(flags & ~PInvoke.SFF_SELECTION), ref es);
+            GC.KeepAlive(callback);
+
+            // An object whose data couldn't be stored was skipped unread, so it can't be shown to be readable.
+            return es.dwError != 0 || validationCallback?.StorageFailed == true;
+        }
+        finally
+        {
+            // Release the validated content and this control's callback, then keep the window for the next
+            // validation on this thread.
+            PInvokeCore.SendMessage(validationWindow, PInvokeCore.WM_SETTEXT, 0, string.Empty);
+            PInvokeCore.SendMessage(validationWindow, PInvokeCore.EM_SETOLECALLBACK);
+            if (cachedWindow.IsNull)
+            {
+                cachedWindow = validationWindow;
+            }
+            else
+            {
+                PInvoke.DestroyWindow(validationWindow);
+            }
         }
     }
 
@@ -2964,6 +3202,9 @@ public partial class RichTextBox : TextBoxBase
 
     private void StreamOut(Stream data, uint flags, bool includeCrLfs)
     {
+        // Give the stream of a load or save that this one was started from back when done.
+        Stream? previousEditStream = _editStream;
+
         // set up the EDITSTREAM structure for the callback.
         _editStream = data;
 
@@ -3006,8 +3247,7 @@ public partial class RichTextBox : TextBoxBase
         }
         finally
         {
-            // release any storage space held.
-            _editStream = null;
+            _editStream = previousEditStream;
         }
     }
 
@@ -3445,17 +3685,23 @@ public partial class RichTextBox : TextBoxBase
                     // Paint the background
                     g.FillRectangle(SystemBrushes.ControlDark, ClientRectangle);
 
+                    // Use EM_GETRECT to get the text formatting rectangle, which accounts
+                    // for internal borders and padding, rather than using ClientRectangle.
+                    RECT textRect = default;
+                    PInvokeCore.SendMessage(this, PInvokeCore.EM_GETRECT, (WPARAM)0, ref textRect);
+                    Rectangle textBounds = textRect;
+
                     // Paint the text
                     TextRenderer.DrawText(
                         g,
                         Text,
                         Font,
-                        ClientRectangle,
+                        textBounds,
                         SystemColors.GrayText,
                         TextFormatFlags.Left
                         | TextFormatFlags.Top
                         | TextFormatFlags.WordBreak
-                        | TextFormatFlags.EndEllipsis);
+                        | TextFormatFlags.TextBoxControl);
 
                     return;
                 }

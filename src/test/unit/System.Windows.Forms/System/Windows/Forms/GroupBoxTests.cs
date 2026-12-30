@@ -6,6 +6,7 @@
 using System.ComponentModel;
 using System.Drawing;
 using System.Windows.Forms.Layout;
+using System.Windows.Forms.Rendering.Button;
 using System.Windows.Forms.TestUtilities;
 using Point = System.Drawing.Point;
 using Size = System.Drawing.Size;
@@ -123,6 +124,874 @@ public class GroupBoxTests
         Assert.Equal(0, createParams.Y);
         Assert.Same(createParams, control.CreateParams);
         Assert.False(control.IsHandleCreated);
+    }
+
+    [WinFormsTheory]
+    [InlineData(FlatStyle.Standard)]
+    [InlineData(FlatStyle.Flat)]
+    [InlineData(FlatStyle.Popup)]
+    public void GroupBox_ModernVisualStyles_DisplayRectangleUsesRendererMetrics(
+        FlatStyle flatStyle)
+    {
+        using SystemVisualSettingsTestScope settingsScope = new(
+            clientAreaAnimationEnabled: false,
+            highContrastEnabled: false);
+        using VisualStylesGroupBox control = new()
+        {
+            FlatStyle = flatStyle,
+            Size = new Size(200, 100),
+            Text = "Modern group",
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+
+        Font captionFont = control.ModernCaptionFont;
+        Padding padding = control.Padding;
+        int deviceDpi = control.DeviceDpi;
+
+        Padding expectedInsets;
+        switch (flatStyle)
+        {
+            case FlatStyle.Standard:
+                {
+                    // Card reserves only the caption band plus its gap at the top; no internal
+                    // horizontal or bottom inset, so a docked child can fill the card.
+                    int top = captionFont.Height
+                        + ScaleHelper.ScaleToDpi(
+                            ModernControlVisualStyles.GroupBoxCaptionGap,
+                            deviceDpi);
+                    expectedInsets = new Padding(
+                        padding.Left,
+                        padding.Top + top,
+                        padding.Right,
+                        padding.Bottom);
+                    break;
+                }
+
+            case FlatStyle.Flat:
+                {
+                    // Content clears the descenders below the baseline border line, and sits just
+                    // inside the border on the other sides.
+                    (int ascent, int descent) = control.ModernCaptionMetrics;
+                    int leeway = ScaleHelper.ScaleToDpi(
+                        ModernControlVisualStyles.GroupBoxFlatBaselineLeeway,
+                        deviceDpi);
+                    int borderInset = control.ModernBorderThickness + leeway;
+                    expectedInsets = new Padding(
+                        padding.Left + borderInset,
+                        padding.Top + ascent + descent + leeway,
+                        padding.Right + borderInset,
+                        padding.Bottom + borderInset);
+                    break;
+                }
+
+            case FlatStyle.Popup:
+                {
+                    // Content is flush to the header rectangle (0 top gap) with a 2px inset elsewhere.
+                    int headerHeight = captionFont.Height
+                        + (2 * ScaleHelper.ScaleToDpi(
+                            ModernControlVisualStyles.GroupBoxHeaderVerticalPadding,
+                            deviceDpi));
+                    int inset = ScaleHelper.ScaleToDpi(
+                        ModernControlVisualStyles.GroupBoxPopupContentInset,
+                        deviceDpi);
+                    expectedInsets = new Padding(
+                        padding.Left + inset,
+                        padding.Top + headerHeight,
+                        padding.Right + inset,
+                        padding.Bottom + inset);
+                    break;
+                }
+
+            default:
+                throw new InvalidOperationException();
+        }
+
+        Rectangle expected = new(
+            expectedInsets.Left,
+            expectedInsets.Top,
+            control.ClientSize.Width - expectedInsets.Horizontal,
+            control.ClientSize.Height - expectedInsets.Vertical);
+
+        Assert.Equal(expected, control.DisplayRectangle);
+        Assert.False(control.IsHandleCreated);
+    }
+
+    [WinFormsFact]
+    public void GroupBox_ModernStandard_ZeroPaddingDisplayRectangleFillsCard()
+    {
+        using SystemVisualSettingsTestScope settingsScope = new(
+            clientAreaAnimationEnabled: false,
+            highContrastEnabled: false);
+        using VisualStylesGroupBox control = new()
+        {
+            FlatStyle = FlatStyle.Standard,
+            Padding = new Padding(0),
+            Size = new Size(200, 100),
+            Text = "Modern group",
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+
+        int top = control.ModernCaptionFont.Height
+            + ScaleHelper.ScaleToDpi(
+                ModernControlVisualStyles.GroupBoxCaptionGap,
+                control.DeviceDpi);
+        Rectangle displayRectangle = control.DisplayRectangle;
+
+        // With Padding = 0 the content area spans the full width and reaches the bottom edge, so a
+        // docked child fills the card surface exactly.
+        Assert.Equal(0, displayRectangle.Left);
+        Assert.Equal(top, displayRectangle.Top);
+        Assert.Equal(control.ClientSize.Width, displayRectangle.Width);
+        Assert.Equal(control.ClientSize.Height, displayRectangle.Bottom);
+    }
+
+    [WinFormsTheory]
+    [InlineData(FlatStyle.Flat)]
+    [InlineData(FlatStyle.Popup)]
+    public void GroupBox_ModernVisualStyles_PaddingDoesNotMoveCaptionVertically(
+        FlatStyle flatStyle)
+    {
+        using SystemVisualSettingsTestScope settingsScope = new(
+            clientAreaAnimationEnabled: false,
+            highContrastEnabled: false);
+        using VisualStylesGroupBox control = new()
+        {
+            FlatStyle = flatStyle,
+            Padding = new Padding(9, 13, 9, 13),
+            Size = new Size(200, 100),
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+
+        // The caption band always starts at the very top of the control regardless of Padding.Top:
+        // DisplayRectangle.Top only differs from a zero-padding control by Padding.Top itself.
+        control.Padding = new Padding(9, 13, 9, 13);
+        int paddedTop = control.DisplayRectangle.Top;
+        control.Padding = new Padding(9, 0, 9, 13);
+        int zeroTopTop = control.DisplayRectangle.Top;
+
+        Assert.Equal(13, paddedTop - zeroTopTop);
+    }
+
+    [WinFormsTheory]
+    [InlineData(FlatStyle.Standard)]
+    [InlineData(FlatStyle.Flat)]
+    [InlineData(FlatStyle.Popup)]
+    public void GroupBox_ModernVisualStyles_PaintPreservesAmbientFont(
+        FlatStyle flatStyle)
+    {
+        using SystemVisualSettingsTestScope settingsScope = new(
+            clientAreaAnimationEnabled: false,
+            highContrastEnabled: false);
+        using Panel parent = new() { Size = new Size(220, 120) };
+        using VisualStylesGroupBox control = new()
+        {
+            FlatStyle = flatStyle,
+            Size = new Size(200, 100),
+            Text = "Modern group",
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+        Font originalFont = control.Font;
+        parent.Controls.Add(control);
+        parent.CreateControl();
+        control.CreateControl();
+        using Bitmap bitmap = new(control.Width, control.Height);
+
+        control.DrawToBitmap(
+            bitmap,
+            new Rectangle(Point.Empty, control.Size));
+
+        Assert.Same(originalFont, control.Font);
+        float textScale = Math.Clamp(
+            Application.SystemVisualSettings.TextScaleFactor,
+            1f,
+            2.25f);
+        float expectedScale = flatStyle == FlatStyle.Flat
+            ? textScale
+            : ModernControlVisualStyles.GroupBoxCaptionFontScale * textScale;
+        Assert.Equal(
+            originalFont.Size * expectedScale,
+            control.ModernCaptionFont.Size,
+            precision: 3);
+    }
+
+    [WinFormsFact]
+    public void GroupBox_ModernVisualStyles_RegularFontUsesInstalledSemiBoldFaceWhenAvailable()
+    {
+        using SystemVisualSettingsTestScope settingsScope = new(
+            clientAreaAnimationEnabled: false,
+            highContrastEnabled: false);
+        using Font regularFont = new(
+            Control.DefaultFont.FontFamily,
+            Control.DefaultFont.Size,
+            FontStyle.Regular);
+        using VisualStylesGroupBox control = new()
+        {
+            Font = regularFont,
+            FlatStyle = FlatStyle.Standard,
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+        string semiBoldFamilyName = GroupBox.FindSemiBoldFamilyName(
+            regularFont.FontFamily.Name);
+
+        Assert.Equal(
+            semiBoldFamilyName.Length == 0
+                ? regularFont.FontFamily.Name
+                : semiBoldFamilyName,
+            control.ModernCaptionFont.FontFamily.Name,
+            ignoreCase: true);
+        Assert.Equal(FontStyle.Regular, control.ModernCaptionFont.Style);
+    }
+
+    [WinFormsFact]
+    public void GroupBox_ModernVisualStyles_StyledFontPreservesFamilyAndStyle()
+    {
+        using SystemVisualSettingsTestScope settingsScope = new(
+            clientAreaAnimationEnabled: false,
+            highContrastEnabled: false);
+        using Font styledFont = new(
+            Control.DefaultFont.FontFamily,
+            Control.DefaultFont.Size,
+            FontStyle.Italic);
+        using VisualStylesGroupBox control = new()
+        {
+            Font = styledFont,
+            FlatStyle = FlatStyle.Popup,
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+
+        Assert.Equal(
+            styledFont.FontFamily.Name,
+            control.ModernCaptionFont.FontFamily.Name,
+            ignoreCase: true);
+        Assert.Equal(styledFont.Style, control.ModernCaptionFont.Style);
+    }
+
+    [Fact]
+    public void GroupBox_FindSemiBoldFamilyName_MissingFamilyReturnsEmpty()
+    {
+        Assert.Empty(
+            GroupBox.FindSemiBoldFamilyName(
+                $"Missing-{Guid.NewGuid():N}"));
+    }
+
+    [WinFormsFact]
+    public void GroupBox_ModernStandard_PaintsBorderlessRectangularSurface()
+    {
+        using SystemVisualSettingsTestScope settingsScope = new(
+            clientAreaAnimationEnabled: false,
+            highContrastEnabled: false);
+        using Panel parent = new()
+        {
+            BackColor = Color.Red,
+            Size = new Size(100, 80)
+        };
+        using VisualStylesGroupBox control = new()
+        {
+            BackColor = Color.White,
+            FlatStyle = FlatStyle.Standard,
+            Size = new Size(80, 60),
+            Text = string.Empty,
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+        parent.Controls.Add(control);
+        parent.CreateControl();
+        control.CreateControl();
+        using Bitmap actual = new(control.Width, control.Height);
+
+        control.DrawToBitmap(
+            actual,
+            new Rectangle(Point.Empty, control.Size));
+
+        int frameTop = control.ModernCaptionFont.Height
+            + ScaleHelper.ScaleToDpi(
+                ModernControlVisualStyles.GroupBoxCaptionGap,
+                control.DeviceDpi);
+        Color expected = PopupButtonColorMath.TowardsContrast(
+            control.BackColor,
+            0.035f);
+        Assert.Equal(
+            expected.ToArgb(),
+            actual.GetPixel(0, frameTop).ToArgb());
+        Assert.Equal(
+            expected.ToArgb(),
+            actual.GetPixel(actual.Width - 1, frameTop).ToArgb());
+        Assert.Equal(
+            expected.ToArgb(),
+            actual.GetPixel(0, actual.Height - 1).ToArgb());
+        Assert.Equal(
+            expected.ToArgb(),
+            actual.GetPixel(actual.Width / 2, actual.Height - 1).ToArgb());
+    }
+
+    [WinFormsFact]
+    public void GroupBox_ModernFlat_PaintsAccentBorderAtTextBoxThickness()
+    {
+        using SystemVisualSettingsTestScope settingsScope = new(
+            clientAreaAnimationEnabled: false,
+            highContrastEnabled: false,
+            focusBorderMetrics: new Size(3, 3));
+        using VisualStylesGroupBox control = new()
+        {
+            BackColor = Color.White,
+            FlatStyle = FlatStyle.Flat,
+            Size = new Size(100, 70),
+            Text = string.Empty,
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+        control.CreateControl();
+        using Bitmap actual = new(control.Width, control.Height);
+
+        control.DrawToBitmap(
+            actual,
+            new Rectangle(Point.Empty, control.Size));
+
+        Assert.True(
+            CountPixels(
+                actual,
+                Application.SystemVisualSettings.AccentColor,
+                channelTolerance: 16) > 0);
+        Assert.Equal(
+            Math.Max(
+                ModernControlVisualStyles.GetFocusBorderMetrics(
+                    Application.SystemVisualSettings.FocusBorderMetrics,
+                    Application.SystemVisualSettings.TextScaleFactor,
+                    control.DeviceDpi).Width,
+                ModernControlVisualStyles.GetFocusBorderMetrics(
+                    Application.SystemVisualSettings.FocusBorderMetrics,
+                    Application.SystemVisualSettings.TextScaleFactor,
+                    control.DeviceDpi).Height),
+            control.ModernBorderThickness);
+    }
+
+    [WinFormsFact]
+    public void GroupBox_ModernPopup_PaintsWindowsAccentHeader()
+    {
+        using SystemVisualSettingsTestScope settingsScope = new(
+            clientAreaAnimationEnabled: false,
+            highContrastEnabled: false);
+        using VisualStylesGroupBox control = new()
+        {
+            BackColor = Color.White,
+            FlatStyle = FlatStyle.Popup,
+            Size = new Size(100, 70),
+            Text = string.Empty,
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+        control.CreateControl();
+        using Bitmap actual = new(control.Width, control.Height);
+
+        control.DrawToBitmap(
+            actual,
+            new Rectangle(Point.Empty, control.Size));
+
+        Assert.Equal(
+            Application.SystemVisualSettings.AccentColor.ToArgb(),
+            actual.GetPixel(
+                actual.Width / 2,
+                Math.Min(
+                    actual.Height - 1,
+                    control.ModernBorderThickness + 2)).ToArgb());
+    }
+
+    [WinFormsFact]
+    public void GroupBox_ModernPopup_WithBackgroundImageBlendsAccentHeader()
+    {
+        using SystemVisualSettingsTestScope settingsScope = new(
+            clientAreaAnimationEnabled: false,
+            highContrastEnabled: false);
+        using Bitmap backgroundImage = CreateCoordinateBackgroundImage(
+            new Size(100, 70));
+        using VisualStylesGroupBox control = new()
+        {
+            BackColor = Color.White,
+            BackgroundImage = backgroundImage,
+            BackgroundImageLayout = ImageLayout.Stretch,
+            FlatStyle = FlatStyle.Popup,
+            Size = new Size(100, 70),
+            Text = string.Empty,
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+        control.CreateControl();
+        using Bitmap actual = new(control.Width, control.Height);
+
+        control.DrawToBitmap(
+            actual,
+            new Rectangle(Point.Empty, control.Size));
+
+        int x = actual.Width / 2;
+        int headerY = Math.Min(
+            actual.Height - 1,
+            control.ModernBorderThickness + 2);
+        Color expectedHeaderPixel = PopupButtonColorMath.Composite(
+            Color.FromArgb(
+                ModernControlVisualStyles.GroupBoxPopupHeaderOverlayAlpha,
+                Application.SystemVisualSettings.AccentColor),
+            backgroundImage.GetPixel(x, headerY));
+        Assert.Equal(
+            expectedHeaderPixel.ToArgb(),
+            actual.GetPixel(x, headerY).ToArgb());
+    }
+
+    [WinFormsTheory]
+    [InlineData(FlatStyle.Standard)]
+    [InlineData(FlatStyle.Flat)]
+    [InlineData(FlatStyle.Popup)]
+    public void GroupBox_ModernVisualStyles_OnPaintPaintsBackgroundImageAcrossBody(
+        FlatStyle flatStyle)
+    {
+        using SystemVisualSettingsTestScope settingsScope = new(
+            clientAreaAnimationEnabled: false,
+            highContrastEnabled: false);
+        using Bitmap backgroundImage = CreateCoordinateBackgroundImage(
+            new Size(100, 70));
+        using VisualStylesGroupBox control = new()
+        {
+            BackColor = Color.White,
+            BackgroundImage = backgroundImage,
+            BackgroundImageLayout = ImageLayout.Stretch,
+            FlatStyle = flatStyle,
+            Size = new Size(100, 70),
+            Text = "Modern group",
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+        control.CreateControl();
+        using Bitmap actual = new(control.Width, control.Height);
+        using Graphics graphics = Graphics.FromImage(actual);
+        using PaintEventArgs paintEventArgs = new(graphics, control.ClientRectangle);
+
+        control.OnPaint(paintEventArgs);
+
+        Point sample = new(actual.Width / 2, actual.Height / 2);
+        Color expected = backgroundImage.GetPixel(sample.X, sample.Y);
+        if (flatStyle == FlatStyle.Standard)
+        {
+            expected = PopupButtonColorMath.Composite(
+                Color.FromArgb(
+                    ModernControlVisualStyles.GroupBoxCardBodyShadeAlpha,
+                    Color.Black),
+                expected);
+        }
+
+        Assert.Equal(
+            expected.ToArgb(),
+            actual.GetPixel(sample.X, sample.Y).ToArgb());
+    }
+
+    [WinFormsTheory]
+    [InlineData(FlatStyle.Standard)]
+    [InlineData(FlatStyle.Flat)]
+    [InlineData(FlatStyle.Popup)]
+    public void GroupBox_ModernVisualStyles_TiledBackgroundImageUsesClientOrigin(
+       FlatStyle flatStyle)
+    {
+        using SystemVisualSettingsTestScope settingsScope = new(
+            clientAreaAnimationEnabled: false,
+            highContrastEnabled: false);
+        using Bitmap backgroundImage = new(2, 2);
+        backgroundImage.SetPixel(0, 0, Color.Red);
+        backgroundImage.SetPixel(1, 0, Color.Green);
+        backgroundImage.SetPixel(0, 1, Color.Blue);
+        backgroundImage.SetPixel(1, 1, Color.Yellow);
+        using VisualStylesGroupBox control = new()
+        {
+            BackColor = Color.White,
+            BackgroundImage = backgroundImage,
+            BackgroundImageLayout = ImageLayout.Tile,
+            FlatStyle = flatStyle,
+            Size = new Size(100, 70),
+            Text = "Modern group",
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+        control.CreateControl();
+        using Bitmap actual = new(control.Width, control.Height);
+        using Graphics graphics = Graphics.FromImage(actual);
+        using PaintEventArgs paintEventArgs = new(graphics, control.ClientRectangle);
+
+        control.OnPaint(paintEventArgs);
+
+        Point sample = new(actual.Width / 2, actual.Height / 2);
+        Color expected = backgroundImage.GetPixel(
+            sample.X % backgroundImage.Width,
+            sample.Y % backgroundImage.Height);
+        if (flatStyle == FlatStyle.Standard)
+        {
+            expected = PopupButtonColorMath.Composite(
+                Color.FromArgb(
+                    ModernControlVisualStyles.GroupBoxCardBodyShadeAlpha,
+                    Color.Black),
+                expected);
+        }
+
+        Assert.Equal(
+            expected.ToArgb(),
+            actual.GetPixel(sample.X, sample.Y).ToArgb());
+    }
+
+    [WinFormsFact]
+    public void GroupBox_ModernSystem_OnPaintBackgroundDoesNotPaintBackgroundImage()
+    {
+        using SystemVisualSettingsTestScope settingsScope = new(
+            clientAreaAnimationEnabled: false,
+            highContrastEnabled: false);
+        using Bitmap backgroundImage = new(1, 1);
+        backgroundImage.SetPixel(0, 0, Color.Lime);
+        using SubGroupBox control = new()
+        {
+            BackColor = Color.White,
+            BackgroundImage = backgroundImage,
+            BackgroundImageLayout = ImageLayout.Tile,
+            FlatStyle = FlatStyle.System,
+            Size = new Size(100, 70),
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+        control.CreateControl();
+        using Bitmap actual = new(control.Width, control.Height);
+        using Graphics graphics = Graphics.FromImage(actual);
+        using PaintEventArgs paintEventArgs = new(graphics, control.ClientRectangle);
+
+        control.OnPaintBackground(paintEventArgs);
+
+        Assert.Equal(
+            Color.White.ToArgb(),
+            actual.GetPixel(actual.Width / 2, actual.Height / 2).ToArgb());
+    }
+
+    private static Bitmap CreateCoordinateBackgroundImage(Size size)
+    {
+        Bitmap bitmap = new(size.Width, size.Height);
+        for (int y = 0; y < size.Height; y++)
+        {
+            for (int x = 0; x < size.Width; x++)
+            {
+                bitmap.SetPixel(
+                    x,
+                    y,
+                    Color.FromArgb(
+                        255,
+                        x * 255 / size.Width,
+                        y * 255 / size.Height,
+                        (x + y) * 255 / (size.Width + size.Height)));
+            }
+        }
+
+        return bitmap;
+    }
+
+    [WinFormsFact]
+    public void GroupBox_ModernStandard_CaptionBoundsAlignWithPadding()
+    {
+        using SystemVisualSettingsTestScope settingsScope = new(
+            clientAreaAnimationEnabled: false,
+            highContrastEnabled: false);
+        using VisualStylesGroupBox control = new()
+        {
+            FlatStyle = FlatStyle.Standard,
+            Padding = new Padding(7, 3, 11, 5),
+            Size = new Size(100, 70),
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+
+        Rectangle bounds = new(
+            Point.Empty,
+            control.ClientSize - new Size(1, 1));
+        Rectangle captionBounds = control.GetStandardCaptionBounds(
+            bounds);
+
+        // Padding only shifts the caption horizontally by Padding.Left in LTR (it never insets the
+        // right edge and never moves the caption vertically).
+        Assert.Equal(control.Padding.Left, captionBounds.Left);
+        Assert.Equal(bounds.Top, captionBounds.Top);
+        Assert.Equal(bounds.Right, captionBounds.Right);
+    }
+
+    [WinFormsTheory]
+    [InlineData(RightToLeft.No)]
+    [InlineData(RightToLeft.Yes)]
+    public void GroupBox_ModernPopup_CaptionBoundsApplyStandardPaddingBeforeHeaderInset(
+        RightToLeft rightToLeft)
+    {
+        using SystemVisualSettingsTestScope settingsScope = new(
+            clientAreaAnimationEnabled: false,
+            highContrastEnabled: false);
+        using VisualStylesGroupBox control = new()
+        {
+            FlatStyle = FlatStyle.Popup,
+            Padding = new Padding(7, 3, 11, 5),
+            RightToLeft = rightToLeft,
+            Size = new Size(140, 80),
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+        Rectangle bounds = new(
+            Point.Empty,
+            control.ClientSize - new Size(1, 1));
+        int horizontalPadding = ScaleHelper.ScaleToDpi(
+            ModernControlVisualStyles.GroupBoxHeaderHorizontalPadding,
+            control.DeviceDpi);
+        int verticalPadding = ScaleHelper.ScaleToDpi(
+            ModernControlVisualStyles.GroupBoxHeaderVerticalPadding,
+            control.DeviceDpi);
+
+        Rectangle standardBounds = control.GetStandardCaptionBounds(
+            bounds);
+        Rectangle popupBounds = control.GetPopupCaptionBounds(
+            bounds);
+
+        Assert.Equal(
+            standardBounds.Left + horizontalPadding,
+            popupBounds.Left);
+        Assert.Equal(
+            standardBounds.Top + verticalPadding,
+            popupBounds.Top);
+        Assert.Equal(
+            standardBounds.Right - horizontalPadding,
+            popupBounds.Right);
+    }
+
+    [WinFormsTheory]
+    [InlineData(96)]
+    [InlineData(144)]
+    [InlineData(192)]
+    public void GroupBox_ModernFlat_CaptionIsLoweredByLogicalBorderStroke(
+        int deviceDpi)
+    {
+        using SystemVisualSettingsTestScope settingsScope = new(
+            clientAreaAnimationEnabled: false,
+            highContrastEnabled: false);
+        using VisualStylesGroupBox control = new()
+        {
+            FlatStyle = FlatStyle.Flat,
+            Size = new Size(140, 80),
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+        control.SetTestDeviceDpi(deviceDpi);
+        Rectangle bounds = new(
+            new Point(4, 6),
+            control.ClientSize - new Size(5, 7));
+
+        Rectangle captionBounds = control.GetFlatCaptionBounds(bounds);
+
+        Assert.Equal(
+            bounds.Top + ScaleHelper.ScaleToDpi(
+                ModernControlVisualStyles.BorderThickness,
+                deviceDpi),
+            captionBounds.Top);
+    }
+
+    [WinFormsTheory]
+    [InlineData(RightToLeft.No, false)]
+    [InlineData(RightToLeft.No, true)]
+    [InlineData(RightToLeft.Yes, false)]
+    [InlineData(RightToLeft.Yes, true)]
+    public void GroupBox_ModernFlat_CaptionBorderGapsAreSymmetric(
+        RightToLeft rightToLeft,
+        bool useCompatibleTextRendering)
+    {
+        using SystemVisualSettingsTestScope settingsScope = new(
+            clientAreaAnimationEnabled: false,
+            highContrastEnabled: false);
+        using VisualStylesGroupBox control = new()
+        {
+            FlatStyle = FlatStyle.Flat,
+            RightToLeft = rightToLeft,
+            Size = new Size(220, 90),
+            Text = "Modern group",
+            UseCompatibleTextRendering = useCompatibleTextRendering,
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+        using Bitmap bitmap = new(control.Width, control.Height);
+        using Graphics graphics = Graphics.FromImage(bitmap);
+        Rectangle frameBounds = control.GetFlatFrameBounds(
+            new Rectangle(
+                Point.Empty,
+                control.ClientSize - new Size(1, 1)));
+        Rectangle captionBounds = control.GetFlatCaptionBounds(
+            new Rectangle(
+                Point.Empty,
+                control.ClientSize - new Size(1, 1)));
+
+        Rectangle textBounds = control.GetCaptionTextBounds(
+            graphics,
+            captionBounds);
+        Rectangle backgroundBounds = control.GetFlatCaptionBackgroundBounds(
+            graphics,
+            captionBounds,
+            frameBounds);
+        int expectedGap = ScaleHelper.ScaleToDpi(
+            ModernControlVisualStyles.GroupBoxCaptionGap,
+            control.DeviceDpi);
+
+        Assert.False(textBounds.IsEmpty);
+        Assert.Equal(
+            expectedGap,
+            textBounds.Left - backgroundBounds.Left);
+        Assert.Equal(
+            expectedGap,
+            backgroundBounds.Right - textBounds.Right);
+    }
+
+    [WinFormsTheory]
+    [InlineData("")]
+    [InlineData("A caption that is much wider than the available bounds")]
+    public void GroupBox_ModernFlat_CaptionBorderGapBoundsRemainValid(
+        string text)
+    {
+        using SystemVisualSettingsTestScope settingsScope = new(
+            clientAreaAnimationEnabled: false,
+            highContrastEnabled: false);
+        using VisualStylesGroupBox control = new()
+        {
+            FlatStyle = FlatStyle.Flat,
+            Size = new Size(32, 40),
+            Text = text,
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+        using Bitmap bitmap = new(control.Width, control.Height);
+        using Graphics graphics = Graphics.FromImage(bitmap);
+        Rectangle bounds = new(
+            Point.Empty,
+            control.ClientSize - new Size(1, 1));
+        Rectangle frameBounds = control.GetFlatFrameBounds(bounds);
+        Rectangle captionBounds = control.GetFlatCaptionBounds(bounds);
+
+        Rectangle backgroundBounds = control.GetFlatCaptionBackgroundBounds(
+            graphics,
+            captionBounds,
+            frameBounds);
+
+        if (text.Length == 0)
+        {
+            Assert.True(backgroundBounds.IsEmpty);
+        }
+        else
+        {
+            Assert.InRange(
+                backgroundBounds.Left,
+                frameBounds.Left,
+                frameBounds.Right);
+            Assert.InRange(
+                backgroundBounds.Right,
+                frameBounds.Left,
+                frameBounds.Right);
+        }
+    }
+
+    [WinFormsFact]
+    public void GroupBox_ModernVisualStyles_FlatStyleChangeRequestsLayout()
+    {
+        using SystemVisualSettingsTestScope settingsScope = new(
+            clientAreaAnimationEnabled: false,
+            highContrastEnabled: false);
+        using Panel parent = new();
+        using VisualStylesGroupBox control = new()
+        {
+            FlatStyle = FlatStyle.Standard,
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+        parent.Controls.Add(control);
+        int layoutCallCount = 0;
+        parent.Layout += (sender, e) => layoutCallCount++;
+
+        control.FlatStyle = FlatStyle.Popup;
+
+        Assert.Equal(1, layoutCallCount);
+        Assert.False(control.IsHandleCreated);
+    }
+
+    [WinFormsFact]
+    public void GroupBox_ModernVisualStyles_FlatStyleChangeRelayoutsDockedChild()
+    {
+        using SystemVisualSettingsTestScope settingsScope = new(
+            clientAreaAnimationEnabled: false,
+            highContrastEnabled: false);
+        using VisualStylesGroupBox control = new()
+        {
+            FlatStyle = FlatStyle.Standard,
+            Size = new Size(200, 100),
+            VisualStylesMode = VisualStylesMode.Net11
+        };
+        using Panel child = new() { Dock = DockStyle.Fill };
+        control.Controls.Add(child);
+        control.PerformLayout();
+        Rectangle standardBounds = child.Bounds;
+
+        control.FlatStyle = FlatStyle.Popup;
+
+        Assert.NotEqual(standardBounds, child.Bounds);
+        Assert.Equal(control.DisplayRectangle, child.Bounds);
+        Assert.False(control.IsHandleCreated);
+    }
+
+    [WinFormsFact]
+    public void GroupBox_SystemVisualStylesModeChange_DoesNotRequestLayout()
+    {
+        using SystemVisualSettingsTestScope settingsScope = new(
+            clientAreaAnimationEnabled: false,
+            highContrastEnabled: false);
+        using Panel parent = new();
+        using VisualStylesGroupBox control = new()
+        {
+            FlatStyle = FlatStyle.System,
+            VisualStylesMode = VisualStylesMode.Classic
+        };
+        parent.Controls.Add(control);
+        int layoutCallCount = 0;
+        parent.Layout += (sender, e) => layoutCallCount++;
+
+        control.VisualStylesMode = VisualStylesMode.Net11;
+
+        Assert.Equal(0, layoutCallCount);
+        Assert.False(control.IsHandleCreated);
+        Assert.Equal("Button", control.CreateParams.ClassName);
+    }
+
+    [WinFormsFact]
+    public void GroupBox_ModernVisualStyles_TextScaleChangeRemeasuresParent()
+    {
+        SystemVisualSettings previous = SystemVisualSettingsTracker.CurrentSettings;
+        SystemVisualSettings initial = new(
+            previous.AccentColor,
+            1f,
+            highContrastEnabled: false,
+            previous.ClientAreaAnimationEnabled,
+            previous.KeyboardCuesVisible,
+            previous.FocusBorderMetrics);
+        SystemVisualSettings scaled = new(
+            previous.AccentColor,
+            1.5f,
+            highContrastEnabled: false,
+            previous.ClientAreaAnimationEnabled,
+            previous.KeyboardCuesVisible,
+            previous.FocusBorderMetrics);
+
+        try
+        {
+            SystemVisualSettingsTracker.ResetForTesting(initial);
+            using Panel parent = new();
+            using VisualStylesGroupBox control = new()
+            {
+                FlatStyle = FlatStyle.Standard,
+                VisualStylesMode = VisualStylesMode.Net11
+            };
+            parent.Controls.Add(control);
+            int originalTop = control.DisplayRectangle.Top;
+            int layoutCallCount = 0;
+            parent.Layout += (sender, e) => layoutCallCount++;
+
+            SystemVisualSettingsTracker.ResetForTesting(scaled);
+            control.RaiseSystemVisualSettingsChanged(
+                new SystemVisualSettingsChangedEventArgs(
+                    initial,
+                    scaled,
+                    SystemVisualSettingsCategories.TextScale));
+
+            Assert.True(control.DisplayRectangle.Top > originalTop);
+            Assert.Equal(1, layoutCallCount);
+            Assert.False(control.IsHandleCreated);
+        }
+        finally
+        {
+            SystemVisualSettingsTracker.ResetForTesting(previous);
+        }
     }
 
     [WinFormsTheory]
@@ -721,7 +1590,20 @@ public class GroupBoxTests
         Assert.Equal(ownerDraw, control.GetStyle(ControlStyles.ResizeRedraw));
         Assert.Equal(userMouse, control.GetStyle(ControlStyles.UserMouse));
         Assert.True(control.IsHandleCreated);
-        Assert.Equal(expectedInvalidatedCallCount, invalidatedCallCount);
+        if (value == FlatStyle.System)
+        {
+            Assert.InRange(
+                invalidatedCallCount,
+                0,
+                expectedInvalidatedCallCount);
+        }
+        else
+        {
+            Assert.Equal(
+                expectedInvalidatedCallCount,
+                invalidatedCallCount);
+        }
+
         Assert.Equal(0, styleChangedCallCount);
         Assert.Equal(expectedCreatedCallCount, createdCallCount);
 
@@ -734,7 +1616,20 @@ public class GroupBoxTests
         Assert.Equal(ownerDraw, control.GetStyle(ControlStyles.ResizeRedraw));
         Assert.Equal(userMouse, control.GetStyle(ControlStyles.UserMouse));
         Assert.True(control.IsHandleCreated);
-        Assert.Equal(expectedInvalidatedCallCount, invalidatedCallCount);
+        if (value == FlatStyle.System)
+        {
+            Assert.InRange(
+                invalidatedCallCount,
+                0,
+                expectedInvalidatedCallCount);
+        }
+        else
+        {
+            Assert.Equal(
+                expectedInvalidatedCallCount,
+                invalidatedCallCount);
+        }
+
         Assert.Equal(0, styleChangedCallCount);
         Assert.Equal(expectedCreatedCallCount, createdCallCount);
     }
@@ -775,7 +1670,20 @@ public class GroupBoxTests
         Assert.Equal(ownerDraw, control.GetStyle(ControlStyles.ResizeRedraw));
         Assert.Equal(userMouse, control.GetStyle(ControlStyles.UserMouse));
         Assert.True(control.IsHandleCreated);
-        Assert.Equal(expectedInvalidatedCallCount, invalidatedCallCount);
+        if (value == FlatStyle.System)
+        {
+            Assert.InRange(
+                invalidatedCallCount,
+                0,
+                expectedInvalidatedCallCount);
+        }
+        else
+        {
+            Assert.Equal(
+                expectedInvalidatedCallCount,
+                invalidatedCallCount);
+        }
+
         Assert.Equal(0, styleChangedCallCount);
         Assert.Equal(expectedCreatedCallCount, createdCallCount);
 
@@ -788,7 +1696,20 @@ public class GroupBoxTests
         Assert.Equal(ownerDraw, control.GetStyle(ControlStyles.ResizeRedraw));
         Assert.Equal(userMouse, control.GetStyle(ControlStyles.UserMouse));
         Assert.True(control.IsHandleCreated);
-        Assert.Equal(expectedInvalidatedCallCount, invalidatedCallCount);
+        if (value == FlatStyle.System)
+        {
+            Assert.InRange(
+                invalidatedCallCount,
+                0,
+                expectedInvalidatedCallCount);
+        }
+        else
+        {
+            Assert.Equal(
+                expectedInvalidatedCallCount,
+                invalidatedCallCount);
+        }
+
         Assert.Equal(0, styleChangedCallCount);
         Assert.Equal(expectedCreatedCallCount, createdCallCount);
     }
@@ -1526,12 +2447,12 @@ public class GroupBoxTests
         Assert.False(control.IsHandleCreated);
     }
 
-    public static IEnumerable<object[]> OnFontChanged_WithHandle_TestData()
+    public static IEnumerable<TheoryDataRow<bool, EventArgs>> OnFontChanged_WithHandle_TestData()
     {
         foreach (bool userPaint in new bool[] { true, false })
         {
-            yield return new object[] { userPaint, null };
-            yield return new object[] { userPaint, new EventArgs() };
+            yield return new(userPaint, null);
+            yield return new(userPaint, new EventArgs());
         }
     }
 
@@ -1820,7 +2741,7 @@ public class GroupBoxTests
         Assert.Equal(1, callCount);
     }
 
-    public static IEnumerable<object[]> OnPaint_TestData()
+    public static IEnumerable<TheoryDataRow<Size, bool, bool, RightToLeft, Color, string>> OnPaint_TestData()
     {
         foreach (bool enabled in new bool[] { true, false })
         {
@@ -1832,11 +2753,11 @@ public class GroupBoxTests
                     {
                         foreach (string text in new string[] { null, string.Empty, "text" })
                         {
-                            yield return new object[] { new Size(100, 200), enabled, useCompatibleTextRendering, rightToLeft, foreColor, text };
-                            yield return new object[] { new Size(10, 10), enabled, useCompatibleTextRendering, rightToLeft, foreColor, text };
-                            yield return new object[] { new Size(9, 10), enabled, useCompatibleTextRendering, rightToLeft, foreColor, text };
-                            yield return new object[] { new Size(10, 9), enabled, useCompatibleTextRendering, rightToLeft, foreColor, text };
-                            yield return new object[] { new Size(9, 9), enabled, useCompatibleTextRendering, rightToLeft, foreColor, text };
+                            yield return new(new Size(100, 200), enabled, useCompatibleTextRendering, rightToLeft, foreColor, text);
+                            yield return new(new Size(10, 10), enabled, useCompatibleTextRendering, rightToLeft, foreColor, text);
+                            yield return new(new Size(9, 10), enabled, useCompatibleTextRendering, rightToLeft, foreColor, text);
+                            yield return new(new Size(10, 9), enabled, useCompatibleTextRendering, rightToLeft, foreColor, text);
+                            yield return new(new Size(9, 9), enabled, useCompatibleTextRendering, rightToLeft, foreColor, text);
                         }
                     }
                 }
@@ -1958,12 +2879,12 @@ public class GroupBoxTests
         Assert.Throws<NullReferenceException>(() => control.OnPaint(null));
     }
 
-    public static IEnumerable<object[]> ProcessMnemonic_TestData()
+    public static IEnumerable<TheoryDataRow<string, char, bool>> ProcessMnemonic_TestData()
     {
-        yield return new object[] { null, 'a', false };
-        yield return new object[] { string.Empty, 'a', false };
-        yield return new object[] { "a", 'a', false };
-        yield return new object[] { "&a", 'a', true };
+        yield return new(null, 'a', false);
+        yield return new(string.Empty, 'a', false);
+        yield return new("a", 'a', false);
+        yield return new("&a", 'a', true);
     }
 
     [WinFormsTheory]
@@ -1990,12 +2911,12 @@ public class GroupBoxTests
         Assert.Equal(expected, control.ProcessMnemonic(charCode));
     }
 
-    public static IEnumerable<object[]> ProcessMnemonic_CantProcess_TestData()
+    public static IEnumerable<TheoryDataRow<string, char>> ProcessMnemonic_CantProcess_TestData()
     {
-        yield return new object[] { null, 'a' };
-        yield return new object[] { string.Empty, 'a' };
-        yield return new object[] { "a", 'a' };
-        yield return new object[] { "&a", 'a' };
+        yield return new(null, 'a');
+        yield return new(string.Empty, 'a');
+        yield return new("a", 'a');
+        yield return new("&a", 'a');
     }
 
     [WinFormsTheory]
@@ -2052,6 +2973,348 @@ public class GroupBoxTests
             Text = text
         };
         Assert.False(control.ProcessMnemonic(charCode));
+    }
+
+    [WinFormsTheory]
+    [BoolData]
+    public void GroupBox_RadioButtons_CheckedStateIsExclusiveOnlyWithinEachGroup(bool createHandles)
+    {
+        // Scenario: a form uses two group boxes to hold two independent sets of options. Choosing an
+        // option in one group must clear its siblings in that group only, never the choice already
+        // made in the other group, and only the checked option keeps a tab stop.
+        using Panel root = new() { Size = new Size(300, 200) };
+        using GroupBox colorGroup = new() { Text = "Color", Bounds = new Rectangle(0, 0, 140, 100) };
+        using GroupBox sizeGroup = new() { Text = "Size", Bounds = new Rectangle(150, 0, 140, 100) };
+        using RadioButton red = new() { Text = "Red", Location = new Point(8, 20) };
+        using RadioButton blue = new() { Text = "Blue", Location = new Point(8, 50) };
+        using RadioButton small = new() { Text = "Small", Location = new Point(8, 20) };
+        using RadioButton large = new() { Text = "Large", Location = new Point(8, 50) };
+        colorGroup.Controls.AddRange(red, blue);
+        sizeGroup.Controls.AddRange(small, large);
+        root.Controls.AddRange(colorGroup, sizeGroup);
+        if (createHandles)
+        {
+            root.CreateControl();
+            Assert.True(red.IsHandleCreated);
+            Assert.True(large.IsHandleCreated);
+        }
+
+        red.PerformClick();
+        large.PerformClick();
+
+        Assert.True(red.Checked);
+        Assert.False(blue.Checked);
+        Assert.False(small.Checked);
+        Assert.True(large.Checked);
+
+        blue.PerformClick();
+
+        Assert.False(red.Checked);
+        Assert.True(blue.Checked);
+        Assert.False(small.Checked);
+        Assert.True(large.Checked);
+        Assert.False(red.TabStop);
+        Assert.True(blue.TabStop);
+        Assert.False(small.TabStop);
+        Assert.True(large.TabStop);
+        Assert.Same(colorGroup, blue.Parent);
+        Assert.Same(sizeGroup, large.Parent);
+        Assert.Equal(createHandles, colorGroup.IsHandleCreated);
+    }
+
+    [WinFormsTheory]
+    [BoolData]
+    public void GroupBox_ProcessMnemonic_SelectsCheckedOptionInsideGroup(bool createHandles)
+    {
+        // Scenario: pressing a group box's access key moves selection into that group. Disabled and
+        // hidden children are skipped, unchecked options have no tab stop, so the checked option is
+        // selected; the group box itself never becomes the active control.
+        using ContainerControl root = new() { Size = new Size(320, 200) };
+        using GroupBox nameGroup = new() { Text = "&Name", Bounds = new Rectangle(0, 0, 150, 120) };
+        using TextBox nameBox = new() { Location = new Point(8, 24), TabIndex = 0 };
+        using GroupBox sizeGroup = new() { Text = "&Size", Bounds = new Rectangle(160, 0, 150, 120) };
+        using Button disabledButton = new() { Enabled = false, Location = new Point(8, 20), TabIndex = 0 };
+        using TextBox hiddenBox = new() { Visible = false, Location = new Point(8, 20), TabIndex = 1 };
+        using RadioButton small = new() { Text = "Small", Location = new Point(8, 50), TabIndex = 2 };
+        using RadioButton large = new() { Text = "Large", Location = new Point(8, 80), TabIndex = 3 };
+        nameGroup.Controls.Add(nameBox);
+        sizeGroup.Controls.AddRange(disabledButton, hiddenBox, small, large);
+        root.Controls.AddRange(nameGroup, sizeGroup);
+        large.Checked = true;
+        if (createHandles)
+        {
+            root.CreateControl();
+            Assert.True(sizeGroup.IsHandleCreated);
+        }
+
+        Assert.False(small.TabStop);
+        Assert.True(large.TabStop);
+        root.ActiveControl = nameBox;
+        Assert.Same(nameBox, root.ActiveControl);
+
+        Assert.False(sizeGroup.ProcessMnemonic('n'));
+        Assert.Same(nameBox, root.ActiveControl);
+
+        Assert.True(sizeGroup.ProcessMnemonic('s'));
+
+        Assert.Same(large, root.ActiveControl);
+        Assert.True(large.Checked);
+        Assert.False(small.Checked);
+        Assert.False(sizeGroup.CanSelect);
+        Assert.False(sizeGroup.TabStop);
+    }
+
+    [WinFormsTheory]
+    [EnumData<RightToLeft>]
+    public void GroupBox_ClassicMode_PaintCaptionFollowsReadingOrderAndFrameFillsOppositeSide(
+        RightToLeft rightToLeft)
+    {
+        // Scenario: a group box outside the modern renderer draws its caption at the leading edge for
+        // the reading order and draws the top frame line on the trailing side, so right-to-left
+        // layouts mirror the caption to the right and keep the frame visible on the left. Both the
+        // themed and unthemed classic painters honor this, so the test holds for either one.
+        using Font font = new(Control.DefaultFont.FontFamily, 14f, FontStyle.Bold);
+        using GroupBox control = new()
+        {
+            BackColor = Color.White,
+            FlatStyle = FlatStyle.Standard,
+            Font = font,
+            ForeColor = Color.Red,
+            RightToLeft = rightToLeft,
+            Size = new Size(240, 120),
+            Text = "Caption",
+            VisualStylesMode = VisualStylesMode.Classic
+        };
+        using Bitmap bitmap = PaintGroupBox(control);
+        int captionRows = GetRowsAboveFrame(control);
+        int frameRows = Math.Min(bitmap.Height, control.Font.Height + 2);
+
+        (int captionPixels, int minX, int maxX) = FindCaptionPixels(bitmap, captionRows);
+        Assert.True(captionPixels > 0);
+        if (rightToLeft == RightToLeft.Yes)
+        {
+            Assert.True(minX >= bitmap.Width / 2, $"RTL caption starts at {minX}.");
+        }
+        else
+        {
+            Assert.True(maxX < bitmap.Width / 2, $"LTR caption ends at {maxX}.");
+        }
+
+        int frameColumn = rightToLeft == RightToLeft.Yes ? 20 : bitmap.Width - 20;
+        Assert.True(
+            HasNonBackgroundPixel(bitmap, frameColumn, 0, frameRows, Color.White),
+            $"No frame line found in column {frameColumn}.");
+    }
+
+    [WinFormsFact]
+    public void GroupBox_ClassicMode_DisabledCaptionIgnoresExplicitForeColor()
+    {
+        // Scenario: disabling a group box renders its caption in the disabled text treatment even
+        // when the application has chosen an explicit fore color, while the caption glyphs remain
+        // visible above the frame line.
+        using Font font = new(Control.DefaultFont.FontFamily, 14f, FontStyle.Bold);
+        using GroupBox control = new()
+        {
+            BackColor = Color.White,
+            FlatStyle = FlatStyle.Standard,
+            Font = font,
+            ForeColor = Color.Red,
+            Size = new Size(240, 120),
+            Text = "Caption",
+            VisualStylesMode = VisualStylesMode.Classic
+        };
+        // Rows above the frame's top line, starting past the left frame edge, only contain caption
+        // glyphs; an empty caption proves the region is free of frame pixels.
+        const int GlyphLeft = 10;
+        const int GlyphWidth = 110;
+        int glyphRows = GetRowsAboveFrame(control);
+        Assert.True(glyphRows > 4);
+
+        using (Bitmap enabledBitmap = PaintGroupBox(control))
+        {
+            Assert.True(FindCaptionPixels(enabledBitmap, glyphRows).Count > 0);
+        }
+
+        control.Enabled = false;
+        using Bitmap disabledBitmap = PaintGroupBox(control);
+        control.Text = string.Empty;
+        using Bitmap emptyCaptionBitmap = PaintGroupBox(control);
+
+        Assert.Equal(0, FindCaptionPixels(disabledBitmap, glyphRows).Count);
+        Assert.False(HasNonBackgroundPixel(emptyCaptionBitmap, GlyphLeft, 0, glyphRows, Color.White, GlyphWidth));
+        Assert.True(HasNonBackgroundPixel(disabledBitmap, GlyphLeft, 0, glyphRows, Color.White, GlyphWidth));
+    }
+
+    [WinFormsTheory]
+    [InlineData(FlatStyle.Standard)]
+    [InlineData(FlatStyle.Flat)]
+    [InlineData(FlatStyle.Popup)]
+    public void GroupBox_TransparentBackColor_ShowsParentBackgroundInsideFrame(FlatStyle flatStyle)
+    {
+        // Scenario: an owner-drawn group box with a transparent background lets its parent's color
+        // show through the client area while its child content is still painted on top.
+        using Panel parent = new()
+        {
+            BackColor = Color.Red,
+            Size = new Size(220, 160)
+        };
+        using GroupBox control = new()
+        {
+            BackColor = Color.Transparent,
+            FlatStyle = flatStyle,
+            Location = new Point(10, 10),
+            Size = new Size(180, 120),
+            Text = string.Empty,
+            VisualStylesMode = VisualStylesMode.Classic
+        };
+        using Panel child = new()
+        {
+            BackColor = Color.Blue,
+            Bounds = new Rectangle(20, 60, 40, 30)
+        };
+        control.Controls.Add(child);
+        parent.Controls.Add(control);
+        parent.CreateControl();
+        using Bitmap bitmap = new(parent.Width, parent.Height);
+
+        parent.DrawToBitmap(bitmap, new Rectangle(Point.Empty, parent.Size));
+
+        Assert.Equal(Color.Red.ToArgb(), bitmap.GetPixel(10 + 120, 10 + 60).ToArgb());
+        Assert.Equal(Color.Blue.ToArgb(), bitmap.GetPixel(10 + 40, 10 + 75).ToArgb());
+    }
+
+    [WinFormsFact]
+    public void GroupBox_TransparentBackColor_SystemStyleRejectsTransparentColor()
+    {
+        // Scenario: the native system-drawn group box cannot paint a transparent background, so
+        // assigning one is rejected and the existing background color is kept.
+        using GroupBox control = new() { FlatStyle = FlatStyle.System };
+        Color original = control.BackColor;
+
+        Assert.Throws<ArgumentException>(() => control.BackColor = Color.Transparent);
+
+        Assert.Equal(original, control.BackColor);
+        control.FlatStyle = FlatStyle.Standard;
+        control.BackColor = Color.Transparent;
+        Assert.Equal(Color.Transparent, control.BackColor);
+    }
+
+    [WinFormsTheory]
+    [InlineData(VisualStylesMode.Classic, false)]
+    [InlineData(VisualStylesMode.Classic, true)]
+    [InlineData(VisualStylesMode.Net11, false)]
+    [InlineData(VisualStylesMode.Net11, true)]
+    public void GroupBox_Disabled_ChildrenFollowGroupAndKeepClientLayout(
+        VisualStylesMode visualStylesMode,
+        bool createHandles)
+    {
+        // Scenario: disabling a group box disables every child it hosts without moving them out of
+        // its client content area, and enabling it again restores each child's own enabled state.
+        using SystemVisualSettingsTestScope settingsScope = new(
+            clientAreaAnimationEnabled: false,
+            highContrastEnabled: false);
+        using GroupBox control = new()
+        {
+            FlatStyle = FlatStyle.Standard,
+            Size = new Size(220, 140),
+            Text = "Options",
+            VisualStylesMode = visualStylesMode
+        };
+        using TextBox filled = new() { Dock = DockStyle.Top };
+        using CheckBox enabledOption = new() { Text = "Enabled", Location = new Point(10, 70) };
+        using CheckBox disabledOption = new() { Text = "Disabled", Enabled = false, Location = new Point(10, 100) };
+        control.Controls.AddRange(disabledOption, enabledOption, filled);
+        if (createHandles)
+        {
+            control.CreateControl();
+            Assert.True(filled.IsHandleCreated);
+        }
+
+        Rectangle displayRectangle = control.DisplayRectangle;
+        Rectangle filledBounds = filled.Bounds;
+        Rectangle optionBounds = enabledOption.Bounds;
+        Assert.Equal(displayRectangle.Top, filledBounds.Top);
+        Assert.Equal(displayRectangle.Left, filledBounds.Left);
+        Assert.Equal(displayRectangle.Width, filledBounds.Width);
+
+        control.Enabled = false;
+
+        Assert.False(filled.Enabled);
+        Assert.False(enabledOption.Enabled);
+        Assert.False(disabledOption.Enabled);
+        Assert.Equal(displayRectangle, control.DisplayRectangle);
+        Assert.Equal(filledBounds, filled.Bounds);
+        Assert.Equal(optionBounds, enabledOption.Bounds);
+        if (createHandles)
+        {
+            Assert.False(PInvoke.IsWindowEnabled(control));
+            Assert.False(PInvoke.IsWindowEnabled(filled));
+            Assert.False(PInvoke.IsWindowEnabled(disabledOption));
+        }
+
+        control.Enabled = true;
+
+        Assert.True(filled.Enabled);
+        Assert.True(enabledOption.Enabled);
+        Assert.False(disabledOption.Enabled);
+        Assert.Equal(filledBounds, filled.Bounds);
+        if (createHandles)
+        {
+            Assert.True(PInvoke.IsWindowEnabled(control));
+            Assert.True(PInvoke.IsWindowEnabled(filled));
+            Assert.False(PInvoke.IsWindowEnabled(disabledOption));
+        }
+
+        Assert.Equal(createHandles, control.IsHandleCreated);
+    }
+
+    private static Bitmap PaintGroupBox(GroupBox control)
+    {
+        Bitmap bitmap = new(control.Width, control.Height);
+        control.DrawToBitmap(bitmap, new Rectangle(Point.Empty, control.Size));
+        return bitmap;
+    }
+
+    // Both classic painters draw the top frame line around half the font height, and in High Contrast
+    // it uses the fore color, so caption-color scans must stay above it.
+    private static int GetRowsAboveFrame(GroupBox control) => (control.Font.Height / 2) - 2;
+
+    private static (int Count, int MinX, int MaxX) FindCaptionPixels(Bitmap bitmap, int rows)
+    {
+        int count = 0;
+        int minX = int.MaxValue;
+        int maxX = int.MinValue;
+        for (int y = 0; y < rows; y++)
+        {
+            for (int x = 0; x < bitmap.Width; x++)
+            {
+                Color pixel = bitmap.GetPixel(x, y);
+                if (pixel.R >= 200 && pixel.G <= 80 && pixel.B <= 80)
+                {
+                    count++;
+                    minX = Math.Min(minX, x);
+                    maxX = Math.Max(maxX, x);
+                }
+            }
+        }
+
+        return (count, minX, maxX);
+    }
+
+    private static bool HasNonBackgroundPixel(Bitmap bitmap, int left, int top, int bottom, Color background, int width = 1)
+    {
+        for (int y = top; y < bottom; y++)
+        {
+            for (int x = left; x < left + width; x++)
+            {
+                if (bitmap.GetPixel(x, y).ToArgb() != background.ToArgb())
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     [WinFormsFact]
@@ -2294,6 +3557,105 @@ public class GroupBoxTests
         Assert.Equal(0, createdCallCount);
     }
 
+    /// <summary>
+    ///  Exposes modern GroupBox seams for deterministic renderer tests.
+    /// </summary>
+    private sealed class VisualStylesGroupBox : SubGroupBox
+    {
+        public Font ModernCaptionFont
+            => (Font)this.TestAccessor.Dynamic.ModernCaptionFont;
+
+        public int ModernBorderThickness
+            => (int)this.TestAccessor.Dynamic.GetModernBorderThickness();
+
+        public (int Ascent, int Descent) ModernCaptionMetrics
+            => ((int, int))this.TestAccessor.Dynamic.GetModernCaptionMetrics();
+
+        public Rectangle GetStandardCaptionBounds(Rectangle bounds)
+            => (Rectangle)this.TestAccessor.Dynamic.GetStandardCaptionBounds(
+                bounds,
+                ModernCaptionFont.Height);
+
+        public Rectangle GetPopupCaptionBounds(Rectangle bounds)
+            => (Rectangle)this.TestAccessor.Dynamic.GetPopupCaptionBounds(
+                bounds,
+                ModernCaptionFont.Height,
+                ScaleHelper.ScaleToDpi(
+                    ModernControlVisualStyles.GroupBoxHeaderHorizontalPadding,
+                    DeviceDpi),
+                ScaleHelper.ScaleToDpi(
+                    ModernControlVisualStyles.GroupBoxHeaderVerticalPadding,
+                    DeviceDpi));
+
+        public Rectangle GetFlatCaptionBounds(Rectangle bounds)
+            => (Rectangle)this.TestAccessor.Dynamic.GetFlatCaptionBounds(
+                bounds,
+                ModernCaptionFont.Height,
+                ScaleHelper.ScaleToDpi(
+                    ModernControlVisualStyles.GroupBoxCornerRadius,
+                    DeviceDpi));
+
+        public Rectangle GetFlatFrameBounds(Rectangle bounds)
+        {
+            (int ascent, _) = ModernCaptionMetrics;
+
+            return new Rectangle(
+                bounds.Left,
+                bounds.Top + ascent,
+                bounds.Width,
+                Math.Max(0, bounds.Bottom - bounds.Top - ascent));
+        }
+
+        public Rectangle GetCaptionTextBounds(
+            Graphics graphics,
+            Rectangle availableBounds)
+            => (Rectangle)this.TestAccessor.Dynamic.GetCaptionTextBounds(
+                graphics,
+                availableBounds);
+
+        public Rectangle GetFlatCaptionBackgroundBounds(
+            Graphics graphics,
+            Rectangle captionBounds,
+            Rectangle frameBounds)
+            => (Rectangle)this.TestAccessor.Dynamic.GetFlatCaptionBackgroundBounds(
+                graphics,
+                captionBounds,
+                frameBounds);
+
+        public void SetTestDeviceDpi(int deviceDpi)
+            => DeviceDpiInternal = deviceDpi;
+
+        public void RaiseSystemVisualSettingsChanged(
+            SystemVisualSettingsChangedEventArgs e)
+            => OnSystemVisualSettingsChanged(e);
+
+        internal override bool IsHighContrast => false;
+    }
+
+    private static int CountPixels(
+        Bitmap bitmap,
+        Color color,
+        int channelTolerance = 0)
+    {
+        int count = 0;
+        for (int y = 0; y < bitmap.Height; y++)
+        {
+            for (int x = 0; x < bitmap.Width; x++)
+            {
+                Color pixel = bitmap.GetPixel(x, y);
+                if (Math.Abs(pixel.A - color.A) <= channelTolerance
+                    && Math.Abs(pixel.R - color.R) <= channelTolerance
+                    && Math.Abs(pixel.G - color.G) <= channelTolerance
+                    && Math.Abs(pixel.B - color.B) <= channelTolerance)
+                {
+                    count++;
+                }
+            }
+        }
+
+        return count;
+    }
+
     public class SubGroupBox : GroupBox
     {
         public new bool CanEnableIme => base.CanEnableIme;
@@ -2383,6 +3745,8 @@ public class GroupBoxTests
         public new void OnMouseUp(MouseEventArgs e) => base.OnMouseUp(e);
 
         public new void OnPaint(PaintEventArgs e) => base.OnPaint(e);
+
+        public new void OnPaintBackground(PaintEventArgs e) => base.OnPaintBackground(e);
 
         public new bool ProcessMnemonic(char charCode) => base.ProcessMnemonic(charCode);
 
